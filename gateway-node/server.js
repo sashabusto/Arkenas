@@ -15,17 +15,25 @@ const pythonTarget = process.env.PYTHON_API_URL || "http://127.0.0.1:8000";
 const dist = path.resolve(__dirname, process.env.FRONTEND_DIST || "../frontend/dist");
 
 app.use(cors({ origin: true, credentials: true }));
-
 app.get("/health", async (_req, res) => {
   try {
     const upstream = await fetch(`${pythonTarget}/health`);
     const data = await upstream.json();
-    res.status(upstream.status).json({ node: "ok", python: data });
+
+    // Render necesita un 200 para considerar vivo al servicio.
+    // La respuesta de Python sigue mostrando si la BD funciona.
+    res.status(200).json({
+      node: "ok",
+      python: data,
+    });
   } catch (error) {
-    res.status(503).json({ node: "ok", python: "unreachable", message: error.message });
+    res.status(200).json({
+      node: "ok",
+      python: "unreachable",
+      message: error.message,
+    });
   }
 });
-
 const proxy = createProxyMiddleware({
   target: pythonTarget,
   changeOrigin: true,
