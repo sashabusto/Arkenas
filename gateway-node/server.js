@@ -15,40 +15,44 @@ const pythonTarget = process.env.PYTHON_API_URL || "http://127.0.0.1:8000";
 const dist = path.resolve(__dirname, process.env.FRONTEND_DIST || "../frontend/dist");
 
 app.use(cors({ origin: true, credentials: true }));
+
 app.get("/health", async (_req, res) => {
   try {
     const upstream = await fetch(`${pythonTarget}/health`);
     const data = await upstream.json();
-
-    // Render necesita un 200 para considerar vivo al servicio.
-    // La respuesta de Python sigue mostrando si la BD funciona.
-    res.status(200).json({
-      node: "ok",
-      python: data,
-    });
+    res.status(upstream.status).json({ node: "ok", python: data });
   } catch (error) {
-    res.status(200).json({
-      node: "ok",
-      python: "unreachable",
-      message: error.message,
-    });
+    res.status(503).json({ node: "ok", python: "unreachable", message: error.message });
   }
 });
-const proxy = createProxyMiddleware({
+
+function proxyError(_err, _req, res) {
+  if (!res.headersSent) {
+    res.status(502).json({ error: { field: "general", message: "No se pudo conectar con el backend Python." } });
+  }
+}
+
+// Express strips the mount prefix ("/api" or "/uploads") before invoking
+// a mounted middleware. Python, however, exposes those prefixes in its routes.
+// Rewrite the stripped path back to the exact FastAPI URL.
+const apiProxy = createProxyMiddleware({
   target: pythonTarget,
   changeOrigin: true,
   xfwd: true,
-  on: {
-    error(err, _req, res) {
-      if (!res.headersSent) {
-        res.status(502).json({ error: { field: "general", message: "No se pudo conectar con el backend Python." } });
-      }
-    }
-  }
+  pathRewrite: { "^/": "/api/" },
+  on: { error: proxyError }
 });
 
-app.use("/api", proxy);
-app.use("/uploads", proxy);
+const uploadsProxy = createProxyMiddleware({
+  target: pythonTarget,
+  changeOrigin: true,
+  xfwd: true,
+  pathRewrite: { "^/": "/uploads/" },
+  on: { error: proxyError }
+});
+
+app.use("/api", apiProxy);
+app.use("/uploads", uploadsProxy);
 
 app.use(express.static(dist));
 
