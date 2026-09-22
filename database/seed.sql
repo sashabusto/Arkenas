@@ -1,0 +1,66 @@
+USE arkenas;
+
+INSERT INTO TipoEvento (Codigo, Nombre, Tagline, Art, Grad, Orden) VALUES
+('casamiento','Casamientos','El día que soñaron, con cada detalle resuelto.','rings','linear-gradient(135deg,#2A1650 0%,#6B2C8F 55%,#E8457C 130%)',1),
+('xv','Fiestas de XV','Una entrada inolvidable para los quince.','stars','linear-gradient(135deg,#3D1467 0%,#B62F86 55%,#FF8A6B 130%)',2),
+('cumple','Cumpleaños','Globos, música y todos tus invitados sonriendo.','balloons','linear-gradient(135deg,#1B2568 0%,#5B37A0 55%,#FFAE5E 135%)',3),
+('corporativo','Eventos corporativos','Lanzamientos, cócteles y cierres de año con oficio.','squares','linear-gradient(135deg,#0F1B33 0%,#1F4F6B 55%,#3FB6A8 135%)',4),
+('babyshower','Baby shower','Una bienvenida tierna para el bebé que viene.','moon','linear-gradient(135deg,#2E4585 0%,#6F86D6 55%,#E9A6C0 135%)',5),
+('egresados','Egresados','El último baile juntos, a lo grande.','cap','linear-gradient(135deg,#1B1244 0%,#7A2FE0 55%,#F0479A 135%)',6)
+ON DUPLICATE KEY UPDATE Nombre=VALUES(Nombre), Tagline=VALUES(Tagline), Art=VALUES(Art), Grad=VALUES(Grad), Orden=VALUES(Orden);
+
+INSERT INTO Proveedor (CUIT, StockInicial, DescProducto, Nombre, Categoria, Correo, UsuarioLogin, Contrasena, Tint, ObsHint) VALUES
+(20111111116,120,'Menús de autor, finger food y barra de tragos.','Sabores del Plata','Catering','catering@arkenas.local','catering_demo','scrypt$16384$8$1$e8095d12c6904997901864458aa0f828$3ebed0eaf3187ddbb83a96d190a843fd3ee3a0cebc9693cb6353ea5123429991f2d921f3e6edf5e72fc2b2a722c626483b9781646d445e59594c206aaa0bea24','#D12E68','Restricciones alimentarias, alergias y preferencias de menú.'),
+(20222222223,150,'DJ, sonido profesional, pista iluminada y pantallas.','Onda Sonido y Luces','DJ, sonido e iluminación','sonido@arkenas.local','sonido_demo','scrypt$16384$8$1$e8095d12c6904997901864458aa0f828$3ebed0eaf3187ddbb83a96d190a843fd3ee3a0cebc9693cb6353ea5123429991f2d921f3e6edf5e72fc2b2a722c626483b9781646d445e59594c206aaa0bea24','#3A2266','Géneros musicales, vals, cotillón y canciones que no pueden faltar.'),
+(20333333334,90,'Ambientación completa, mobiliario y estilismo por temática.','Atelier Deco','Decoración y ambientación','deco@arkenas.local','deco_demo','scrypt$16384$8$1$e8095d12c6904997901864458aa0f828$3ebed0eaf3187ddbb83a96d190a843fd3ee3a0cebc9693cb6353ea5123429991f2d921f3e6edf5e72fc2b2a722c626483b9781646d445e59594c206aaa0bea24','#2E7D9A','Colores, estilo, objetos que quieras incluir o evitar.'),
+(20444444445,80,'Tortas personalizadas, mesas dulces y candy bars.','Dulce Mesa','Tortas y candy bar','dulce@arkenas.local','dulce_demo','scrypt$16384$8$1$e8095d12c6904997901864458aa0f828$3ebed0eaf3187ddbb83a96d190a843fd3ee3a0cebc9693cb6353ea5123429991f2d921f3e6edf5e72fc2b2a722c626483b9781646d445e59594c206aaa0bea24','#C9622F','Sabores, diseño de la torta y restricciones alimentarias.')
+ON DUPLICATE KEY UPDATE DescProducto=VALUES(DescProducto), Nombre=VALUES(Nombre), Categoria=VALUES(Categoria), Correo=VALUES(Correo), UsuarioLogin=VALUES(UsuarioLogin), Tint=VALUES(Tint), ObsHint=VALUES(ObsHint);
+
+INSERT INTO Salon (Nombre, Direccion, Capacidad, Descripcion) VALUES
+('Salón Jardines del Plata','Av. del Libertador 6450, Buenos Aires',180,'Salón con jardín, sector de ceremonia y estacionamiento.'),
+('Espacio Río Norte','Av. Costanera 2150, Vicente López',120,'Espacio moderno con terraza y salón climatizado.'),
+('Casa Arkenas Centro','Av. Corrientes 3850, CABA',80,'Salón urbano para celebraciones íntimas y corporativas.');
+
+INSERT INTO CatalogoEvento (IDCatalogo, Nombre, Tipo, Tematica, CantInvitados, PrecioEstimado, Descripcion, Orden) VALUES
+(1,'Casamiento íntimo en jardín','casamiento','Bohemio con flores silvestres',80,3200000,'Ceremonia y fiesta al aire libre para 80 personas, con menú de cuatro pasos y decoración floral.',1),
+(2,'XV Glam rosa y dorado','xv','Glamour rosa y dorado',120,2400000,'Ambientación completa, pista iluminada, vals coreografiado y mesa dulce a tono.',2),
+(3,'Cumple infantil aventura','cumple','Exploradores y safari',40,650000,'Candy bar temático, decoración con globos y animación musical para chicos.',3),
+(4,'Cóctel corporativo','corporativo','Minimalista y elegante',100,1450000,'Recepción de dos horas con finger food, barra de tragos y ambientación sobria.',4),
+(5,'Baby shower nubes','babyshower','Nubes y luna en tonos pastel',30,480000,'Ambientación suave, torta personalizada y centros de mesa florales.',5),
+(6,'Fiesta de egresados neón','egresados','Neón y pista de baile',150,1750000,'Pista LED, DJ hasta el amanecer y cena informal para toda la promoción.',6)
+ON DUPLICATE KEY UPDATE PrecioEstimado=VALUES(PrecioEstimado), Descripcion=VALUES(Descripcion), Orden=VALUES(Orden);
+
+INSERT IGNORE INTO CatalogoEventoProveedor (IDCatalogo, CUIT) VALUES
+(1,20111111116),(1,20333333334),(1,20222222223),
+(2,20111111116),(2,20333333334),(2,20222222223),(2,20444444445),
+(3,20333333334),(3,20444444445),(3,20222222223),
+(4,20111111116),(4,20222222223),(4,20333333334),
+(5,20333333334),(5,20444444445),
+(6,20111111116),(6,20222222223),(6,20333333334);
+
+INSERT INTO Usuario (DNIoCUIT, Correo, Contrasena, Nombre, Telefono) VALUES
+(40123456,'lucia.martin@arkenas.local','scrypt$16384$8$1$df1c1ed7de5afe7cc6bb2a4bb63a9f2e$3ce2eb23ae68f3fd5f4edbf85c4a3dada94af832c80cdda79c09f4e28199df8ab773fefc26a9e7eeebb0f17b97473280576010a4bcbce5006e145ae2e15c89d4','Lucía Martín','11 4567-8910')
+ON DUPLICATE KEY UPDATE Correo=VALUES(Correo), Nombre=VALUES(Nombre), Telefono=VALUES(Telefono);
+
+INSERT INTO Administrador (DNI, Correo, Contrasena, Nombre) VALUES
+(30123456,'admin@arkenas.local','scrypt$16384$8$1$8a48bbb7fd67a61065d5ed9cb57a08f9$2c2ed2a948dc680401252a8e326dc9c2c1d2b79ab85831d51daeca14f7f07c8bd72ef4860822e006e53cfa97385c98138afb3747a5f743f81b96d4745c75e376','Administrador Arkenas')
+ON DUPLICATE KEY UPDATE Correo=VALUES(Correo), Nombre=VALUES(Nombre);
+
+-- Dos comentarios reales de ejemplo para poblar la pantalla inicial.
+INSERT INTO Comentarios (IDComentario, Descripcion, Puntuacion, Usuario) VALUES
+(1,'Nos ayudaron a armar todo el casamiento en un mes. El equipo estuvo encima de cada detalle y el catering fue un lujo.',5,40123456),
+(2,'Muy buena organización general. La comunicación fue clave para resolver cambios de último momento.',4,40123456)
+ON DUPLICATE KEY UPDATE Descripcion=VALUES(Descripcion), Puntuacion=VALUES(Puntuacion);
+
+INSERT IGNORE INTO ComentarioProveedor (IDComentario, Usuario, CUIT, Puntuacion) VALUES
+(1,40123456,20111111116,5),(1,40123456,20333333334,4),(2,40123456,20222222223,5);
+
+-- Evento de ejemplo en más de una semana: sirve para probar "Mis eventos" y reseñas.
+INSERT INTO Evento (IDEvento, Direccion, FechaEvento, FechaVisita, CantInvitados, Tipo, Tema, Descripcion, DNIoCUIT, UsaSalonArkenas, IDSalon, FotografiaSolicitada, Estado)
+VALUES (100,'Av. del Libertador 6450, Buenos Aires',DATE_ADD(CURDATE(),INTERVAL 30 DAY),DATE_ADD(CURDATE(),INTERVAL 24 DAY),80,'casamiento','Bohemio con flores silvestres','Casamiento de Lucía y Martín con recepción en jardín.',40123456,1,1,0,'CONFIRMADO')
+ON DUPLICATE KEY UPDATE IDEvento=IDEvento;
+
+INSERT IGNORE INTO Evento_Proveedor (FechaRealizacion, Observaciones, IDEvento, DNIoCUIT, CUIT) VALUES
+(DATE_ADD(CURDATE(),INTERVAL 30 DAY),'Menú de cuatro pasos y opción vegetariana.',100,40123456,20111111116),
+(DATE_ADD(CURDATE(),INTERVAL 30 DAY),'Pista cálida, ceremonia con micrófonos inalámbricos.',100,40123456,20222222223),
+(DATE_ADD(CURDATE(),INTERVAL 30 DAY),'Arco floral en ceremonia y centros de mesa.',100,40123456,20333333334);
