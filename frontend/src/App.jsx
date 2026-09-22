@@ -15,6 +15,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 const pad = (n) => String(n).padStart(2, "0");
 const fromISO = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const addDays = (n) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + n); return d; };
 const fmtDate = (s) => fromISO(s).toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const money = (n) => new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 }).format(n);
 
@@ -195,7 +196,8 @@ function Art({ kind }) {
 
 const INTERVAL = 6500;
 
-function Hero({ slides, variant = "full", cta, onCta }) {
+function Hero({ slides = [], variant = "full", cta, onCta }) {
+  const safeSlides = Array.isArray(slides) ? slides : [];
   const reduce = useMemo(
     () => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     []
@@ -206,11 +208,12 @@ function Hero({ slides, variant = "full", cta, onCta }) {
 
   useEffect(() => {
     if (!playing) return;
-    const t = setTimeout(() => setI((n) => (n + 1) % slides.length), INTERVAL);
+    if (!safeSlides.length) return;
+    const t = setTimeout(() => setI((n) => (n + 1) % safeSlides.length), INTERVAL);
     return () => clearTimeout(t);
-  }, [i, playing, run, slides.length]);
+  }, [i, playing, run, safeSlides.length]);
 
-  const cur = slides[i];
+  const cur = safeSlides[i] || safeSlides[0] || { id: "empty", name: "Arkenas", tagline: "Organizá tu evento con nosotros.", grad: "linear-gradient(135deg,#2A1650 0%,#6B2C8F 55%,#E8457C 130%)", art: "rings" };
   const Title = variant === "full" ? "h1" : "div";
 
   return (
@@ -220,7 +223,7 @@ function Hero({ slides, variant = "full", cta, onCta }) {
       aria-label="Tipos de eventos"
       style={{ "--dur": `${INTERVAL}ms` }}
     >
-      {slides.map((s, idx) => (
+      {safeSlides.map((s, idx) => (
         <div key={s.id} className={`slide${idx === i ? " on" : ""}`} aria-hidden={idx !== i}>
           <div
             className="slide-bg"
@@ -240,7 +243,7 @@ function Hero({ slides, variant = "full", cta, onCta }) {
         </div>
       </div>
       <div className="hero-nav">
-        {slides.map((s, idx) => (
+        {safeSlides.map((s, idx) => (
           <button
             key={s.id}
             className={`hero-tab${idx === i ? " on" : ""}`}
@@ -537,13 +540,13 @@ function ProviderLoginForm({ onLogin, onBack }) {
   );
 }
 
-function AuthScreen({ onLogin, onProviderLogin }) {
+function AuthScreen({ onLogin, onProviderLogin, eventTypes }) {
   const [mode, setMode] = useState("login"); // login | register | provider
   const [notice, setNotice] = useState("");
   const isProvider = mode === "provider";
   return (
     <div className="auth">
-      <Hero slides={EVENT_TYPES} variant="backdrop" />
+      <Hero slides={eventTypes} variant="backdrop" />
       <div className="auth-brand"><Logo size={34} /><span>Arkenas</span></div>
       <div className="auth-card">
         {!isProvider && (
@@ -610,7 +613,7 @@ function Navbar({ view, goto, user, onLogout }) {
 function Home({ data, goto }) {
   return (
     <>
-      <Hero slides={EVENT_TYPES} cta="Quiero organizar este evento" onCta={(t) => goto("form", { tipo: t.id })} />
+      <Hero slides={data.eventTypes} cta="Quiero organizar este evento" onCta={(t) => goto("form", { tipo: t.id })} />
       <section className="wrap">
         <h2 className="sec-title">¿Qué vas a festejar?</h2>
         <p className="sec-sub">Elegí el tipo de evento y armamos tu solicitud junto a nuestros proveedores.</p>
@@ -1438,6 +1441,7 @@ export default function App() {
   });
   const [view, setView] = useState("home");
   const [data, setData] = useState(null);
+  const [eventTypes, setEventTypes] = useState([]);
   const [seed, setSeed] = useState({ base: null, tipo: "", nonce: 0 });
   const [loadError, setLoadError] = useState("");
 
@@ -1445,7 +1449,14 @@ export default function App() {
     if (session) localStorage.setItem("arkenas_session", JSON.stringify(session)); else localStorage.removeItem("arkenas_session");
   }, [session]);
 
-  // Carga los datos solo después de iniciar sesión (cliente o proveedor)
+  // Los tipos de evento se necesitan incluso antes del login para el hero de acceso.
+  useEffect(() => {
+    let alive = true;
+    api.getEventTypes().then((items) => { if (alive) setEventTypes(Array.isArray(items) ? items : []); }).catch(() => { if (alive) setEventTypes([]); });
+    return () => { alive = false; };
+  }, []);
+
+  // El resto de datos se carga después de iniciar sesión.
   useEffect(() => {
     if (!session) { setData(null); setLoadError(""); return; }
     setLoadError("");
@@ -1456,8 +1467,11 @@ export default function App() {
       api.getCatalog(),
       api.getUnavailableDates(),
       api.getGeneralComments(),
-    ]).then(([eventTypes, providers, catalog, booked, comments]) => {
-      if (alive) setData({ eventTypes, providers, catalog, booked, comments });
+    ]).then(([loadedEventTypes, providers, catalog, booked, comments]) => {
+      if (alive) {
+        setEventTypes(Array.isArray(loadedEventTypes) ? loadedEventTypes : []);
+        setData({ eventTypes: loadedEventTypes, providers, catalog, booked, comments });
+      }
     }).catch((x) => { if (alive) { setLoadError(x.message || "No pudimos cargar los datos del sistema."); setData(null); } });
     return () => { alive = false; };
   }, [session]);
@@ -1478,6 +1492,7 @@ export default function App() {
       <style>{CSS}</style>
       {!session ? (
         <AuthScreen
+          eventTypes={eventTypes}
           onLogin={(u) => setSession({ type: "cliente", data: u })}
           onProviderLogin={(acc) => setSession({ type: "proveedor", data: acc })}
         />
