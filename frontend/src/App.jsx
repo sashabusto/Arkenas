@@ -1,3 +1,5 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+
 /* =====================================================================
    ARKENAS · Organizador de eventos
    Front-end React conectado a Node/Express -> FastAPI -> MySQL.
