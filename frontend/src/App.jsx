@@ -2,24 +2,269 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 
 /* =====================================================================
    ARKENAS · Organizador de eventos
-   Front-end React conectado a Node/Express -> FastAPI -> MySQL.
-   Los datos de tipos, proveedores, catálogo, comentarios, eventos y soporte
-   se consultan en tiempo real desde la API; no hay usuarios demo en memoria.
+   Front-end en React (un solo archivo, listo para pegar en src/App.jsx)
+
+   CÓMO SE CONECTA CON MySQL (para tu amigo)
+   ---------------------------------------------------------------------
+   Toda la comunicación con el servidor está en el objeto `api` (sección
+   "CAPA DE DATOS"). Hoy devuelve datos de ejemplo. Para conectarlo,
+   solo hay que reemplazar el cuerpo de cada función por un fetch():
+
+     api.login(...)                POST /api/auth/login          (clientes)
+     api.register(...)             POST /api/auth/registro        (clientes)
+     api.providerLogin(...)        POST /api/proveedores/login    (proveedores)
+     api.getEventTypes()           GET  /api/tipos-evento
+     api.getProviders()            GET  /api/proveedores  (con FotosProveedor)
+     api.getCatalog()              GET  /api/catalogo
+     api.getUnavailableDates()     GET  /api/fechas-no-disponibles
+     api.submitRequest(...)        POST /api/solicitudes  (multipart, con fotos)
+     api.sendConsulta(...)         POST /api/consultas
+     api.getGeneralComments()      GET  /api/comentarios
+     api.postGeneralComment(...)   POST /api/comentarios
+     api.updateProviderProfile(...) PUT /api/proveedores/:cuit (multipart, fotos)
+
+   MAPEO CON TU BASE (Usuario, Proveedor, Comentarios, FotosProveedor, etc.)
+   ---------------------------------------------------------------------
+   - Usuario(DNIoCUIT, Correo, Contrasena, Nombre) → clientes. El campo
+     "usuario" que pide el login de clientes en este front podés mapearlo
+     al Correo (o agregar una columna Usuario si preferís login por
+     nombre de usuario en vez de correo).
+   - Proveedor(CUIT, StockInicial, DescProducto) + FotosProveedor(ID, Foto,
+     CUIT) → esto ya encaja perfecto con la sección nueva de "cada
+     proveedor sube sus propias fotos": DescProducto = la descripción que
+     edita el proveedor, FotosProveedor = su galería.
+   - OJO: la tabla Proveedor no tiene forma de iniciar sesión (no tiene
+     usuario/contraseña). Como los administradores les crean la cuenta,
+     hace falta agregar eso. La forma más simple: dos columnas más en
+     Proveedor (Usuario VARCHAR, Contrasena VARCHAR) o una tabla aparte
+     ProveedorCuenta(CUIT, Usuario, Contrasena). En este front lo simulo
+     con el array PROVIDER_USERS de más abajo.
+   - Comentarios(IDComentario, Descripcion, Puntuacion, Usuario) sirve
+     para el comentario general + la puntuación general al servicio de
+     Arkenas. Pero como un mismo comentario ahora puede calificar a
+     VARIOS proveedores a la vez (no solo a uno), hace falta una tabla
+     intermedia nueva, por ejemplo:
+
+       CREATE TABLE ComentarioProveedor (
+         IDComentario INT NOT NULL,
+         Usuario INT NOT NULL,
+         CUIT INT NOT NULL,
+         Puntuacion FLOAT NOT NULL,
+         PRIMARY KEY (IDComentario, Usuario, CUIT),
+         FOREIGN KEY (IDComentario, Usuario)
+             REFERENCES Comentarios(IDComentario, Usuario),
+         FOREIGN KEY (CUIT)
+             REFERENCES Proveedor(CUIT)
+       );
+
+     Así "Puntuacion" de Comentarios queda como la puntuación general a
+     Arkenas, y cada fila de ComentarioProveedor guarda la estrellita
+     que le puso ese cliente a cada proveedor que contrató.
+
+   IMPORTANTE: las validaciones de login y la regla "solo comenta quien
+   contrató al proveedor para calificarlo" tienen que repetirse en el
+   backend. El front solo las muestra; no es seguro validar contraseñas
+   ni permisos acá.
+
+   FOTOS: en EVENT_TYPES hay un campo `img`. Poné la ruta de tu foto
+   (por ejemplo "/img/casamiento.jpg") y el carrusel la usa en lugar del
+   fondo de color. Lo mismo con `img` en los trabajos (`works`) de cada
+   proveedor.
    ===================================================================== */
 
-/* ============================ DATOS DESDE LA BASE ============================ */
-// El contenido funcional se carga exclusivamente desde la API.
+/* ============================ DATOS DE EJEMPLO ============================ */
+
+const EVENT_TYPES = [
+  {
+    id: "casamiento",
+    name: "Casamientos",
+    tagline: "El día que soñaron, con cada detalle resuelto.",
+    art: "rings",
+    grad: "linear-gradient(135deg,#2A1650 0%,#6B2C8F 55%,#E8457C 130%)",
+    img: "/Imagenes/Casamiento/casamiento.jpg",
+  },
+  {
+    id: "xv",
+    name: "Fiestas de XV",
+    tagline: "Una entrada inolvidable para los quince.",
+    art: "stars",
+    grad: "linear-gradient(135deg,#3D1467 0%,#B62F86 55%,#FF8A6B 130%)",
+    img: "/Imagenes/XV/Quince.jpg",
+  },
+  {
+    id: "cumple",
+    name: "Cumpleaños",
+    tagline: "Globos, música y todos tus invitados sonriendo.",
+    art: "balloons",
+    grad: "linear-gradient(135deg,#1B2568 0%,#5B37A0 55%,#FFAE5E 135%)",
+    img: "/Imagenes/Cumple/cumplee.jpg",
+  },
+  {
+    id: "corporativo",
+    name: "Eventos corporativos",
+    tagline: "Lanzamientos, cócteles y cierres de año con oficio.",
+    art: "squares",
+    grad: "linear-gradient(135deg,#0F1B33 0%,#1F4F6B 55%,#3FB6A8 135%)",
+    img: "/Imagenes/Corporativo/corp.jpg",
+  },
+  {
+    id: "babyshower",
+    name: "Baby shower",
+    tagline: "Una bienvenida tierna para el bebé que viene.",
+    art: "moon",
+    grad: "linear-gradient(135deg,#2E4585 0%,#6F86D6 55%,#E9A6C0 135%)",
+    img: "/Imagenes/BabyShower/bs.jpg",
+  },
+  {
+    id: "egresados",
+    name: "Egresados",
+    tagline: "El último baile juntos, a lo grande.",
+    art: "cap",
+    grad: "linear-gradient(135deg,#1B1244 0%,#7A2FE0 55%,#F0479A 135%)",
+    img: "/Imagenes/Egresados/prom.jpg",
+  },
+];
+
+// Los "works" de cada proveedor son su propia galería (= tabla FotosProveedor).
+// Los proveedores la editan desde su panel (ver ProviderDashboard más abajo).
+const PROVIDERS = [
+  {
+    id: "catering",
+    name: "Sabores del Plata",
+    category: "Catering",
+    desc: "Menús de autor, finger food y barra de tragos.",
+    tint: "#D12E68",
+    obsHint:
+      "Restricciones alimentarias (celiaquía, intolerancias, alergias) y preferencias de menú.",
+    works: [
+      { title: "Casamiento en quinta", note: "120 invitados", img: "/Imagenes/Casamiento/quinta.jpg" },
+      { title: "Cóctel de lanzamiento", note: "Finger food y barra", img: "/Imagenes/Corporativo/coctel.jpg" },
+      { title: "XV temática mar", note: "Menú de cinco pasos", img: "/Imagenes/Catering/agua.jpg" },
+    ],
+  },
+  {
+    id: "floreria",
+    name: "Florería Pétalo",
+    category: "Florería",
+    desc: "Centros de mesa, arcos florales y ramos de novia.",
+    tint: "#7A3FB8",
+    obsHint: "Flores y colores preferidos, y si alguien en el evento es alérgico a alguna.",
+    works: [
+      { title: "Arco de peonías", note: "Ceremonia al aire libre", img: "/Imagenes/Decoracion/arcopeonias.jpg" },
+      { title: "Centros de mesa bajos", note: "Flores de estación", img: "/Imagenes/Decoracion/centromesa.jpg" },
+      { title: "Ramo y boutonnière", note: "Paleta rosa y marfil", img: "/Imagenes/Decoracion/ramo.jpg" },
+    ],
+  },
+  {
+    id: "decoracion",
+    name: "Atelier Deco",
+    category: "Decoración y ambientación",
+    desc: "Ambientación completa, mobiliario y estilismo por temática.",
+    tint: "#2E7D9A",
+    obsHint: "Colores, estilo, objetos que quieras incluir o evitar.",
+    works: [
+      { title: "Boho chic", note: "Macramé y madera clara", img: "/Imagenes/Decoracion/boho.jpg" },
+      { title: "Noche dorada", note: "Iluminación cálida", img: "/Imagenes/Decoracion/dorado.jpg" },
+      { title: "Fiesta neón", note: "Egresados", img: "/Imagenes/Decoracion/neonfiesta.jpg" },
+    ],
+  },
+  {
+    id: "sonido",
+    name: "Onda Sonido y Luces",
+    category: "DJ, sonido e iluminación",
+    desc: "DJ, sonido profesional, pista iluminada y pantallas.",
+    tint: "#3A2266",
+    obsHint: "Géneros musicales, momentos clave (vals, cotillón) y canciones que no pueden faltar.",
+    works: [
+      { title: "Pista de baile LED", note: "Fiesta de 15", img: "/Imagenes/Decoracion/led.jpg" },
+      { title: "Sonido para ceremonia", note: "Micrófonos inalámbricos", img: "/Imagenes/Decoracion/microfono.jpg" },
+      { title: "Show de luces", note: "Cierre de año corporativo", img: "/Imagenes/Decoracion/luces.jpg" },
+    ],
+  },
+  {
+    id: "dulces",
+    name: "Dulce Mesa",
+    category: "Tortas y candy bar",
+    desc: "Tortas personalizadas, mesas dulces y candy bars.",
+    tint: "#C9622F",
+    obsHint: "Sabores, diseño de la torta y restricciones (sin TACC, sin lactosa, etc.).",
+    works: [
+      { title: "Torta de tres pisos", note: "Casamiento", img: "/Imagenes/Catering/torta.jpg" },
+      { title: "Candy bar infantil", note: "Tema safari", img: "/Imagenes/Catering/candybar.jpg" },
+      { title: "Mesa dulce rosa", note: "XV", img: "/Imagenes/Catering/Mesadulcerosa.jpg" },
+    ],
+  },
+  {
+    id: "entretenimiento",
+    name: "Diversión Eventos",
+    category: "Entretenimiento y animación",
+    desc: "Animación, shows, juegos y propuestas interactivas para todo tipo de eventos.",
+    tint: "#E85D75",
+    obsHint: "Indicá qué tipo de entretenimiento querés, edades, temática o actividades.",
+    works: [
+      { title: "Animación para XV", note: "Juegos y coreografías", img: "/Imagenes/Decoracion/entretenimiento.jpg" },
+      { title: "Show infantil", note: "Animación temática", img: "/Imagenes/Decoracion/entretenimientonenes.jpg" },
+      { title: "Cabina 360", note: "Eventos sociales", img: "/Imagenes/Decoracion/foto.jpg" },
+    ],
+  },
+];
+
+// Los precios son de ejemplo: los reemplaza la base de datos.
+const CATALOG = [
+  { id: "cat1", name: "Casamiento íntimo en jardín", type: "casamiento", theme: "Bohemio con flores silvestres", img: "/Imagenes/Casamiento/jardin.jpg", guests: 80, price: 3200000, services: ["catering", "floreria", "decoracion", "sonido"], desc: "Ceremonia y fiesta al aire libre para 80 personas, con menú de cuatro pasos y decoración floral." },
+  { id: "cat2", name: "XV Glam rosa y dorado", type: "xv", theme: "Glamour rosa y dorado", img: "/Imagenes/XVrosa/QuinceRosa.jpg", guests: 120, price: 2400000, services: ["catering", "decoracion", "sonido", "dulces"], desc: "Ambientación completa, pista iluminada, vals coreografiado y mesa dulce a tono." },
+  { id: "cat3", name: "Cumple infantil aventura", type: "cumple", theme: "Exploradores y safari", img: "/Imagenes/Cumplenene/infantil.jpg", guests: 40, price: 650000, services: ["decoracion", "dulces", "sonido"], desc: "Candy bar temático, decoración con globos y animación musical para chicos." },
+  { id: "cat4", name: "Cóctel corporativo", type: "corporativo", theme: "Minimalista y elegante", img: "/Imagenes/Corporativo/cocorpo.jpg", guests: 100, price: 1450000, services: ["catering", "sonido", "decoracion"], desc: "Recepción de dos horas con finger food, barra de tragos y ambientación sobria." },
+  { id: "cat5", name: "Baby shower nubes", type: "babyshower", theme: "Nubes y luna en tonos pastel", img: "/Imagenes/BabyShowerNube/Nube.jpg", guests: 30, price: 480000, services: ["decoracion", "dulces", "floreria"], desc: "Ambientación suave, torta personalizada y centros de mesa florales." },
+  { id: "cat6", name: "Fiesta de egresados neón", type: "egresados", theme: "Neón y pista de baile", img: "/Imagenes/Neon/egreneon.jpg", guests: 150, price: 1750000, services: ["catering", "sonido", "decoracion"], desc: "Pista LED, DJ hasta el amanecer y cena informal para toda la promoción." },
+];
+
+// Las credenciales reales viven en MySQL/TiDB y se validan en el backend.
+// No se almacenan contraseñas en el bundle de React.
 
 /* ============================ UTILIDADES ============================ */
 
 const pad = (n) => String(n).padStart(2, "0");
-const fromISO = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fromISO = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (n) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + n); return d; };
 const fmtDate = (s) => fromISO(s).toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const money = (n) => new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 }).format(n);
+const wait = (ms = 450) => new Promise((r) => setTimeout(r, ms));
 
-/* ============================ CAPA DE DATOS ============================ */
+const BOOKED_DATES = [12, 13, 19, 26, 27, 33, 40, 41, 47, 54].map((n) => toISO(addDays(n)));
+
+// Comentarios generales de ejemplo. providerRatings guarda la puntuación que
+// ese cliente le puso a cada proveedor que contrató (ver ComentarioProveedor
+// sugerida arriba). serviceRating es la puntuación general a Arkenas.
+const GENERAL_COMMENTS = [
+  {
+    id: 1,
+    user: "Lucía M.",
+    serviceRating: 5,
+    providerRatings: { catering: 5, decoracion: 4 },
+    text: "Nos ayudaron a armar todo el casamiento en un mes. El equipo de Arkenas estuvo encima de cada detalle y el catering fue un lujo.",
+    date: "marzo de 2026",
+  },
+  {
+    id: 2,
+    user: "Martín G.",
+    serviceRating: 4,
+    providerRatings: { sonido: 5 },
+    text: "Muy buena organización general. La comunicación fue clave para resolver algunos cambios de último momento.",
+    date: "enero de 2026",
+  },
+  {
+    id: 3,
+    user: "Valentina C.",
+    serviceRating: 5,
+    providerRatings: {},
+    text: "Todavía no contraté ningún proveedor, pero el acompañamiento para armar el presupuesto fue excelente.",
+    date: "abril de 2026",
+  },
+];
+
+/* ============================ CAPA DE DATOS (backend real) ============================ */
 
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
@@ -27,87 +272,338 @@ async function request(path, options = {}) {
   const headers = new Headers(options.headers || {});
   const token = typeof window !== "undefined" ? localStorage.getItem("arkenas_token") : null;
   if (token) headers.set("Authorization", `Bearer ${token}`);
+
   const isForm = options.body instanceof FormData;
   if (options.body !== undefined && !isForm && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  } catch {
+    throw {
+      field: "general",
+      message: "No pudimos comunicarnos con Arkenas. Revisá tu conexión.",
+    };
+  }
+
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw data.error || { field: "general", message: "Ocurrió un error al comunicarse con el servidor." };
+  if (!res.ok) {
+    throw data?.error || data?.detail || {
+      field: "general",
+      message: "Ocurrió un error al comunicarse con el servidor.",
+    };
+  }
   return data;
 }
 
+/*
+ * El diseño original usa ids amigables ("catering", "sonido", etc.).
+ * La BD usa CUIT. Conservamos los ids originales para no romper la UI
+ * y guardamos el CUIT en `cuit` para las llamadas reales al backend.
+ */
+const PROVIDER_CUITS = {
+  catering: 20111111116,
+  sonido: 20222222223,
+  decoracion: 20333333334,
+  dulces: 20444444445,
+};
+
+const providerUiIdFromCuit = (cuit) => {
+  const entry = Object.entries(PROVIDER_CUITS).find(([, value]) => Number(value) === Number(cuit));
+  return entry ? entry[0] : String(cuit);
+};
+
+const providerCuitFromUiId = (id) => {
+  if (Object.prototype.hasOwnProperty.call(PROVIDER_CUITS, id)) return PROVIDER_CUITS[id];
+  const n = Number(id);
+  return Number.isFinite(n) ? n : null;
+};
+
+const catalogUiIdFromDbId = (id) => `cat${id}`;
+const catalogDbIdFromUiId = (id) => {
+  const m = String(id || "").match(/^cat(\d+)$/);
+  return m ? Number(m[1]) : Number(id);
+};
+
+const manualProviderFor = (id, name) =>
+  PROVIDERS.find((p) => p.id === id) ||
+  PROVIDERS.find((p) => p.name.toLowerCase() === String(name || "").toLowerCase());
+
+const manualCatalogFor = (dbId, name) =>
+  CATALOG.find((c) => c.id === catalogUiIdFromDbId(dbId)) ||
+  CATALOG.find((c) => c.name.toLowerCase() === String(name || "").toLowerCase());
+
 const api = {
-  async login({ identificador, usuario, password, dni }) {
-    return request("/api/auth/login", {
+  // POST /api/auth/login
+  async login({ usuario, password, dni }) {
+    const rawUser = usuario.trim();
+    const rawDni = dni.trim();
+
+    // El backend real autentica por correo o DNI/CUIT.
+    // Conservamos los dos campos del diseño original: si "Usuario"
+    // contiene un correo usamos ese valor; de lo contrario usamos el DNI.
+    const identificador = rawUser.includes("@") ? rawUser : rawDni;
+
+    if (!identificador) {
+      throw { field: "usuario", message: "Ingresá tu correo o DNI." };
+    }
+
+    const u = await request("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ identificador: identificador || usuario || dni, password }),
+      body: JSON.stringify({ identificador, password }),
+    });
+
+    const contrataciones = (u.contrataciones || []).map((cuit) => providerUiIdFromCuit(cuit));
+    localStorage.setItem("arkenas_token", u.token);
+
+    return {
+      ...u,
+      usuario: u.usuario || u.correo,
+      correo: u.correo || u.usuario,
+      dni: String(u.dni ?? u.id ?? ""),
+      contrataciones,
+    };
+  },
+
+  // POST /api/auth/registro
+  async register({ nombre, telefono, dni, usuario, password, repetirPassword }) {
+    return request("/api/auth/registro", {
+      method: "POST",
+      body: JSON.stringify({
+        nombre: nombre.trim(),
+        telefono: telefono.trim(),
+        dni: dni.trim(),
+        correo: usuario.trim(),
+        password,
+        repetirPassword: repetirPassword ?? password,
+      }),
     });
   },
-  async register(payload) {
-    return request("/api/auth/registro", { method: "POST", body: JSON.stringify(payload) });
+
+  // POST /api/proveedores/login
+  async providerLogin({ usuario, password }) {
+    const acc = await request("/api/proveedores/login", {
+      method: "POST",
+      body: JSON.stringify({ usuario: usuario.trim(), password }),
+    });
+
+    const providerId = providerUiIdFromCuit(acc.cuit);
+    localStorage.setItem("arkenas_token", acc.token);
+    return {
+      ...acc,
+      providerId,
+      cuit: Number(acc.cuit),
+      name: acc.name,
+    };
   },
-  async providerLogin(payload) {
-    return request("/api/proveedores/login", { method: "POST", body: JSON.stringify(payload) });
+
+  // GET /api/tipos-evento
+  async getEventTypes() {
+    const rows = await request("/api/tipos-evento");
+    return rows.map((row) => {
+      const manual = EVENT_TYPES.find((t) => t.id === row.id);
+      return {
+        ...manual,
+        ...row,
+        // La BD manda el contenido; el diseño conserva la foto local
+        // cuando todavía no hay Imagen almacenada.
+        img: row.img || manual?.img || "",
+      };
+    });
   },
-  async adminLogin(payload) {
-    return request("/api/admin/login", { method: "POST", body: JSON.stringify(payload) });
+
+  // GET /api/proveedores
+  async getProviders() {
+    const rows = await request("/api/proveedores");
+
+    const dbProviders = rows.map((row) => {
+      const uiId = providerUiIdFromCuit(row.cuit);
+      const manual = manualProviderFor(uiId, row.name);
+      return {
+        ...manual,
+        ...row,
+        id: uiId,
+        cuit: Number(row.cuit),
+        works: (row.works && row.works.length ? row.works : manual?.works || []).map((w, idx) => ({
+          ...w,
+          id: w.id ?? `${uiId}-${idx + 1}`,
+          img: w.img || manual?.works?.[idx]?.img || "",
+        })),
+        tint: row.tint || manual?.tint || "#3A2266",
+        obsHint: row.obsHint || manual?.obsHint || "Indicá tus preferencias.",
+      };
+    });
+
+    // Conservamos en la página pública los proveedores que diseñaste
+    // pero que todavía no existen en la BD; no se ofrecen como servicio
+    // contratable hasta que un administrador los cree en la BD.
+    const existing = new Set(dbProviders.map((p) => p.id));
+    const manualOnly = PROVIDERS
+      .filter((p) => !existing.has(p.id))
+      .map((p) => ({ ...p, cuit: null, dbBacked: false }));
+
+    return [...dbProviders.map((p) => ({ ...p, dbBacked: true })), ...manualOnly];
   },
-  async getEventTypes() { return request("/api/tipos-evento"); },
-  async getProviders() { return request("/api/proveedores"); },
-  async getCatalog() { return request("/api/catalogo"); },
-  async getUnavailableDates() { return request("/api/fechas-no-disponibles"); },
-  async getSalons(fecha, cantidad) { return request(`/api/salones?fecha=${encodeURIComponent(fecha)}&cantidad=${encodeURIComponent(cantidad || 1)}`); },
-  async getGeneralComments() { return request("/api/comentarios"); },
+
+  // GET /api/catalogo
+  async getCatalog() {
+    const rows = await request("/api/catalogo");
+
+    return rows.map((row) => {
+      const manual = manualCatalogFor(row.id, row.name);
+      return {
+        ...manual,
+        ...row,
+        id: catalogUiIdFromDbId(row.id),
+        img: row.img || manual?.img || "",
+        services: (row.services || []).map((cuit) => providerUiIdFromCuit(cuit)),
+      };
+    });
+  },
+
+  // GET /api/fechas-no-disponibles
+  async getUnavailableDates() {
+    return request("/api/fechas-no-disponibles");
+  },
+
+  // GET /api/salones
+  async getSalons(fecha, cantidad = 1) {
+    const params = new URLSearchParams({
+      fecha,
+      cantidad: String(Math.max(1, Number(cantidad) || 1)),
+    });
+    return request(`/api/salones?${params.toString()}`);
+  },
+
+  // GET /api/comentarios
+  async getGeneralComments() {
+    const rows = await request("/api/comentarios");
+
+    return rows.map((row) => {
+      const providerRatings = {};
+      Object.entries(row.providerRatings || {}).forEach(([cuit, value]) => {
+        providerRatings[providerUiIdFromCuit(cuit)] = Number(value);
+      });
+
+      return {
+        ...row,
+        user: row.user || "Cliente",
+        serviceRating: Number(row.serviceRating),
+        providerRatings,
+      };
+    });
+  },
+
+  // GET /api/soporte/chat
+  async getSupportChat() {
+    return request("/api/soporte/chat");
+  },
+
+  // POST /api/solicitudes (multipart)
   async submitRequest(payload) {
     const fd = new FormData();
     fd.append("tipoEvento", payload.tipoEvento);
-    if (payload.cantidadPersonas != null) fd.append("cantidadPersonas", String(payload.cantidadPersonas));
+    if (payload.cantidadPersonas !== null && payload.cantidadPersonas !== undefined && payload.cantidadPersonas !== "") {
+      fd.append("cantidadPersonas", String(payload.cantidadPersonas));
+    }
     fd.append("tematica", payload.tematica || "");
-    fd.append("servicios", JSON.stringify(payload.servicios || []));
-    fd.append("quiereFotografia", String(!!payload.quiereFotografia));
+
+    const servicios = (payload.servicios || []).map((item) => ({
+      proveedorId: String(providerCuitFromUiId(item.proveedorId) ?? item.proveedorId),
+      observaciones: item.observaciones || "",
+    }));
+    fd.append("servicios", JSON.stringify(servicios));
+
+    fd.append("quiereFotografia", payload.quiereFotografia ? "true" : "false");
     fd.append("fechaEvento", payload.fechaEvento);
-    fd.append("usaSalonArkenas", String(!!payload.usaSalonArkenas));
+    fd.append("usaSalonArkenas", payload.usaSalonArkenas ? "true" : "false");
+
     if (payload.fechaVisitaSalon) fd.append("fechaVisitaSalon", payload.fechaVisitaSalon);
     if (payload.direccionEvento) fd.append("direccionEvento", payload.direccionEvento);
     if (payload.salonId) fd.append("salonId", String(payload.salonId));
-    if (payload.catalogoBaseId) fd.append("catalogoBaseId", String(payload.catalogoBaseId));
-    (payload.fotosReferencia || []).forEach((file) => fd.append("fotosReferencia", file));
+
+    const catalogoBaseId = catalogDbIdFromUiId(payload.catalogoBaseId);
+    if (Number.isFinite(catalogoBaseId)) fd.append("catalogoBaseId", String(catalogoBaseId));
+
+    for (const file of payload.fotosReferencia || []) {
+      fd.append("fotosReferencia", file);
+    }
+
     return request("/api/solicitudes", { method: "POST", body: fd });
   },
-  async getMyEvents() { return request("/api/mis-eventos"); },
-  async getAccount() { return request("/api/cuenta"); },
-  async canDeleteAccount() { return request("/api/cuenta/puede-eliminar"); },
-  async deleteAccount() { return request("/api/cuenta", { method: "DELETE" }); },
-  async sendConsulta(mensaje) { return request("/api/consultas", { method: "POST", body: JSON.stringify({ mensaje }) }); },
-  async getChat() { return request("/api/soporte/chat"); },
-  async closeChat() { return request("/api/soporte/cerrar", { method: "POST" }); },
-  async sendSuggestion(descripcion, files = []) {
-    const fd = new FormData();
-    fd.append("descripcion", descripcion);
-    files.forEach((f) => fd.append("fotos", f));
-    return request("/api/sugerencias", { method: "POST", body: fd });
-  },
-  async postGeneralComment({ serviceRating, providerRatings, text }) {
-    return request("/api/comentarios", {
+
+  // POST /api/consultas
+  async sendConsulta(mensaje) {
+    return request("/api/consultas", {
       method: "POST",
-      body: JSON.stringify({ serviceRating, providerRatings, text }),
+      body: JSON.stringify({ mensaje: String(mensaje || "").trim() }),
     });
   },
-  async reportProvider(eventId, cuit, descripcion, file) {
-    const fd = new FormData();
-    fd.append("proveedor", String(cuit));
-    fd.append("descripcion", descripcion);
-    fd.append("foto", file);
-    return request(`/api/mis-eventos/${eventId}/reportes`, { method: "POST", body: fd });
+
+  // POST /api/comentarios
+  async postGeneralComment({ serviceRating, providerRatings, text }, user) {
+    const mappedRatings = {};
+    Object.entries(providerRatings || {}).forEach(([uiId, value]) => {
+      const cuit = providerCuitFromUiId(uiId);
+      if (cuit) mappedRatings[String(cuit)] = Number(value);
+    });
+
+    const row = await request("/api/comentarios", {
+      method: "POST",
+      body: JSON.stringify({
+        serviceRating: Number(serviceRating),
+        providerRatings: mappedRatings,
+        text: String(text || "").trim(),
+      }),
+    });
+
+    const normalizedRatings = {};
+    Object.entries(row.providerRatings || mappedRatings).forEach(([cuit, value]) => {
+      normalizedRatings[providerUiIdFromCuit(cuit)] = Number(value);
+    });
+
+    return {
+      ...row,
+      user: row.user || user?.nombre || "Vos",
+      serviceRating: Number(row.serviceRating ?? serviceRating),
+      providerRatings: normalizedRatings,
+      text: row.text || String(text || "").trim(),
+      date: row.date || new Date().toLocaleDateString("es-AR", { month: "long", year: "numeric" }),
+    };
   },
+
+  // PUT /api/proveedores/:cuit
   async updateProviderProfile(providerId, patch) {
+    const cuit = providerCuitFromUiId(providerId);
+    if (!cuit) throw { field: "general", message: "No encontramos el CUIT del proveedor." };
+
     const fd = new FormData();
-    fd.append("desc", patch.desc || "");
-    const kept = (patch.works || []).map((w) => ({ id: w.id || null, title: w.title || "Trabajo", note: w.note || "", img: w.id ? w.img : null }));
-    fd.append("works", JSON.stringify(kept));
-    (patch.works || []).filter((w) => w.file).forEach((w) => fd.append("fotos", w.file));
-    return request(`/api/proveedores/${providerId}`, { method: "PUT", body: fd });
+    fd.append("desc", String(patch.desc || "").trim());
+
+    const metadata = [];
+    const newFiles = [];
+
+    for (const work of patch.works || []) {
+      if (work?.blob && work.file instanceof File) {
+        newFiles.push(work.file);
+      } else if (work?.img) {
+        metadata.push({
+          img: work.img,
+          title: work.title || "Trabajo",
+          note: work.note || "",
+        });
+      }
+    }
+
+    fd.append("works", JSON.stringify(metadata));
+    newFiles.forEach((file) => fd.append("fotos", file));
+
+    return request(`/api/proveedores/${cuit}`, {
+      method: "PUT",
+      body: fd,
+    });
   },
 };
 
@@ -196,8 +692,7 @@ function Art({ kind }) {
 
 const INTERVAL = 6500;
 
-function Hero({ slides = [], variant = "full", cta, onCta }) {
-  const safeSlides = Array.isArray(slides) ? slides : [];
+function Hero({ slides, variant = "full", cta, onCta }) {
   const reduce = useMemo(
     () => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     []
@@ -208,12 +703,11 @@ function Hero({ slides = [], variant = "full", cta, onCta }) {
 
   useEffect(() => {
     if (!playing) return;
-    if (!safeSlides.length) return;
-    const t = setTimeout(() => setI((n) => (n + 1) % safeSlides.length), INTERVAL);
+    const t = setTimeout(() => setI((n) => (n + 1) % slides.length), INTERVAL);
     return () => clearTimeout(t);
-  }, [i, playing, run, safeSlides.length]);
+  }, [i, playing, run, slides.length]);
 
-  const cur = safeSlides[i] || safeSlides[0] || { id: "empty", name: "Arkenas", tagline: "Organizá tu evento con nosotros.", grad: "linear-gradient(135deg,#2A1650 0%,#6B2C8F 55%,#E8457C 130%)", art: "rings" };
+  const cur = slides[i];
   const Title = variant === "full" ? "h1" : "div";
 
   return (
@@ -223,7 +717,7 @@ function Hero({ slides = [], variant = "full", cta, onCta }) {
       aria-label="Tipos de eventos"
       style={{ "--dur": `${INTERVAL}ms` }}
     >
-      {safeSlides.map((s, idx) => (
+      {slides.map((s, idx) => (
         <div key={s.id} className={`slide${idx === i ? " on" : ""}`} aria-hidden={idx !== i}>
           <div
             className="slide-bg"
@@ -243,7 +737,7 @@ function Hero({ slides = [], variant = "full", cta, onCta }) {
         </div>
       </div>
       <div className="hero-nav">
-        {safeSlides.map((s, idx) => (
+        {slides.map((s, idx) => (
           <button
             key={s.id}
             className={`hero-tab${idx === i ? " on" : ""}`}
@@ -409,8 +903,7 @@ function Calendar({ value, onChange, unavailable, minISO, maxISO }) {
 /* ============================ ACCESO (LOGIN / REGISTRO / PROVEEDORES) ============================ */
 
 function LoginForm({ onLogin, notice }) {
-  const [mode, setMode] = useState("correo");
-  const [f, setF] = useState({ correo: "", password: "", dni: "" });
+  const [f, setF] = useState({ usuario: "", password: "", dni: "" });
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
@@ -418,15 +911,21 @@ function LoginForm({ onLogin, notice }) {
 
   const submit = async () => {
     const e = {};
-    if (mode === "correo" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.correo.trim())) e.correo = "Ingresá un correo electrónico válido.";
-    if (mode === "dni" && !/^\d{7,11}$/.test(f.dni.trim())) e.dni = "Ingresá tu DNI/CUIT, solo números.";
+    const usuario = f.usuario.trim();
+    const dni = f.dni.trim();
+    if (!usuario && !dni) e.usuario = "Ingresá tu correo o DNI.";
     if (!f.password) e.password = "Ingresá tu contraseña.";
+    if (usuario.includes("@") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(usuario)) {
+      e.usuario = "Ingresá un correo electrónico válido.";
+    }
+    if (!usuario.includes("@") && dni && !/^\d{7,11}$/.test(dni)) {
+      e.dni = "Ingresá un DNI/CUIT válido, solo números.";
+    }
     setErr(e);
     if (Object.keys(e).length) return;
     setBusy(true);
     try {
-      const u = await api.login({ identificador: mode === "correo" ? f.correo.trim() : f.dni.trim(), password: f.password });
-      localStorage.setItem("arkenas_token", u.token);
+      const u = await api.login(f);
       onLogin(u);
     } catch (x) {
       setErr({ [x.field || "general"]: x.message || "No pudimos iniciar sesión. Probá de nuevo." });
@@ -439,27 +938,22 @@ function LoginForm({ onLogin, notice }) {
       <h1 className="auth-title">Bienvenido a Arkenas</h1>
       <p className="muted">Ingresá para armar tu evento con nosotros.</p>
       {notice && <p className="notice ok-notice" role="status">{notice}</p>}
-      {mode === "correo" ? (
-        <TextField label="Correo electrónico" id="l-correo" value={f.correo} onChange={set("correo")} error={err.correo} onEnter={submit} autoComplete="username" />
-      ) : (
-        <TextField label="DNI / CUIT" id="l-dni" value={f.dni} onChange={set("dni")} error={err.dni} onEnter={submit} inputMode="numeric" autoComplete="off" />
-      )}
+      <TextField label="Usuario / correo" id="l-usuario" value={f.usuario} onChange={set("usuario")} error={err.usuario} onEnter={submit} autoComplete="username" />
       <TextField
         label="Contraseña" id="l-password" type={show ? "text" : "password"} value={f.password} onChange={set("password")}
         error={err.password} onEnter={submit} autoComplete="current-password"
         right={<button className="show-btn" onClick={() => setShow((s) => !s)} type="button">{show ? "Ocultar" : "Mostrar"}</button>}
       />
+      <TextField label="DNI" id="l-dni" value={f.dni} onChange={set("dni")} error={err.dni} onEnter={submit} inputMode="numeric" autoComplete="off" placeholder="Sin puntos" />
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
       <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Verificando…" : "Iniciar sesión"}</button>
-      <button className="link" type="button" style={{ marginTop: ".8rem" }} onClick={() => { setMode((m) => m === "correo" ? "dni" : "correo"); setErr({}); }}>
-        Otras opciones de Inicio de sesión
-      </button>
+      <p className="demo">Prueba de BD: correo <b>lucia.martin@arkenas.local</b>, contraseña <b>arkenas123</b> o DNI <b>40123456</b>.</p>
     </div>
   );
 }
 
 function RegisterForm({ onDone }) {
-  const [f, setF] = useState({ nombre: "", telefono: "", dni: "", correo: "", password: "", repetirPassword: "" });
+  const [f, setF] = useState({ nombre: "", telefono: "", dni: "", usuario: "", password: "", repetirPassword: "" });
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF((v) => ({ ...v, [k]: e.target.value }));
@@ -469,7 +963,7 @@ function RegisterForm({ onDone }) {
     if (f.nombre.trim().length < 3) e.nombre = "Ingresá tu nombre y apellido.";
     if (!/^[\d\s+()-]{8,}$/.test(f.telefono.trim())) e.telefono = "Ingresá un teléfono válido, con código de área.";
     if (!/^\d{7,11}$/.test(f.dni.trim())) e.dni = "Ingresá tu DNI/CUIT, solo números.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.correo.trim())) e.correo = "Ingresá un correo electrónico válido.";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.usuario.trim())) e.usuario = "Ingresá un correo electrónico válido.";
     if (f.password.length < 8) e.password = "La contraseña debe tener al menos 8 caracteres.";
     if (f.password !== f.repetirPassword) e.repetirPassword = "Las contraseñas no coinciden.";
     setErr(e);
@@ -490,8 +984,8 @@ function RegisterForm({ onDone }) {
       <p className="muted">Solo te lleva un minuto.</p>
       <TextField label="Nombre y apellido" id="r-nombre" value={f.nombre} onChange={set("nombre")} error={err.nombre} autoComplete="name" />
       <TextField label="Número de teléfono" id="r-tel" value={f.telefono} onChange={set("telefono")} error={err.telefono} inputMode="tel" autoComplete="tel" />
-      <TextField label="DNI / CUIT" id="r-dni" value={f.dni} onChange={set("dni")} error={err.dni} inputMode="numeric" autoComplete="off" />
-      <TextField label="Correo electrónico" id="r-correo" value={f.correo} onChange={set("correo")} error={err.correo} autoComplete="email" />
+      <TextField label="DNI" id="r-dni" value={f.dni} onChange={set("dni")} error={err.dni} inputMode="numeric" autoComplete="off" />
+      <TextField label="Correo electrónico" id="r-usuario" value={f.usuario} onChange={set("usuario")} error={err.usuario} autoComplete="email" />
       <TextField label="Contraseña" id="r-pass" type="password" value={f.password} onChange={set("password")} error={err.password} onEnter={submit} autoComplete="new-password" />
       <TextField label="Repetir contraseña" id="r-pass2" type="password" value={f.repetirPassword} onChange={set("repetirPassword")} error={err.repetirPassword} onEnter={submit} autoComplete="new-password" />
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
@@ -527,7 +1021,7 @@ function ProviderLoginForm({ onLogin, onBack }) {
     <div>
       <h1 className="auth-title">Acceso de proveedores</h1>
       <p className="muted">Ingresá con la cuenta que te armó el equipo de Arkenas para cargar tus fotos y tu descripción.</p>
-      <TextField label="Correo, usuario o CUIT" id="p-usuario" value={f.usuario} onChange={set("usuario")} error={err.usuario} onEnter={submit} autoComplete="username" />
+      <TextField label="Usuario" id="p-usuario" value={f.usuario} onChange={set("usuario")} error={err.usuario} onEnter={submit} autoComplete="username" />
       <TextField
         label="Contraseña" id="p-password" type={show ? "text" : "password"} value={f.password} onChange={set("password")}
         error={err.password} onEnter={submit} autoComplete="current-password"
@@ -535,18 +1029,19 @@ function ProviderLoginForm({ onLogin, onBack }) {
       />
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
       <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Verificando…" : "Ingresar como proveedor"}</button>
+      <p className="demo">Para probar: usuario <b>catering_demo</b>, contraseña <b>prov123</b>.</p>
       <button className="link back-link" onClick={onBack}>Volver al acceso de clientes</button>
     </div>
   );
 }
 
-function AuthScreen({ onLogin, onProviderLogin, eventTypes }) {
+function AuthScreen({ onLogin, onProviderLogin }) {
   const [mode, setMode] = useState("login"); // login | register | provider
   const [notice, setNotice] = useState("");
   const isProvider = mode === "provider";
   return (
     <div className="auth">
-      <Hero slides={eventTypes} variant="backdrop" />
+      <Hero slides={EVENT_TYPES} variant="backdrop" />
       <div className="auth-brand"><Logo size={34} /><span>Arkenas</span></div>
       <div className="auth-card">
         {!isProvider && (
@@ -578,11 +1073,9 @@ function AuthScreen({ onLogin, onProviderLogin, eventTypes }) {
 const NAV = [
   ["home", "Inicio"],
   ["form", "Solicitar evento"],
-  ["events", "Mis eventos"],
   ["providers", "Proveedores y comentarios"],
   ["catalog", "Catálogo"],
   ["help", "Ayuda"],
-  ["account", "Mi cuenta"],
 ];
 
 function Navbar({ view, goto, user, onLogout }) {
@@ -613,7 +1106,7 @@ function Navbar({ view, goto, user, onLogout }) {
 function Home({ data, goto }) {
   return (
     <>
-      <Hero slides={data.eventTypes} cta="Quiero organizar este evento" onCta={(t) => goto("form", { tipo: t.id })} />
+      <Hero slides={data.eventTypes.length ? data.eventTypes : EVENT_TYPES} cta="Quiero organizar este evento" onCta={(t) => goto("form", { tipo: t.id })} />
       <section className="wrap">
         <h2 className="sec-title">¿Qué vas a festejar?</h2>
         <p className="sec-sub">Elegí el tipo de evento y armamos tu solicitud junto a nuestros proveedores.</p>
@@ -674,11 +1167,11 @@ function RequestForm({ data, seed, goto }) {
   const [fotografia, setFotografia] = useState(false);
   const [fecha, setFecha] = useState("");
   const [usaSalon, setUsaSalon] = useState(false);
-  const [direccion, setDireccion] = useState("");
+  const [direccionEvento, setDireccionEvento] = useState("");
+  const [visita, setVisita] = useState("");
   const [salonId, setSalonId] = useState("");
   const [salones, setSalones] = useState([]);
-  const [loadingSalones, setLoadingSalones] = useState(false);
-  const [visita, setVisita] = useState("");
+  const [salonesBusy, setSalonesBusy] = useState(false);
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(null);
@@ -691,11 +1184,29 @@ function RequestForm({ data, seed, goto }) {
   const unavailable = useMemo(() => new Set(data.booked), [data.booked]);
   const tomorrow = toISO(addDays(1));
   const beforeEvent = fecha ? toISO(new Date(fromISO(fecha).getTime() - 86400000)) : null;
+
   useEffect(() => {
     let alive = true;
-    if (!usaSalon || !fecha) { setSalones([]); setSalonId(""); return; }
-    setLoadingSalones(true);
-    api.getSalons(fecha, cantidadPersonas || 1).then((list) => { if (alive) setSalones(list); }).catch(() => { if (alive) setSalones([]); }).finally(() => alive && setLoadingSalones(false));
+    if (!usaSalon || !fecha) {
+      setSalones([]);
+      setSalonId("");
+      return undefined;
+    }
+    setSalonesBusy(true);
+    api.getSalons(fecha, Number(cantidadPersonas) || 1)
+      .then((rows) => {
+        if (alive) {
+          setSalones(rows);
+          setSalonId((current) => rows.some((s) => String(s.id) === String(current)) ? current : "");
+        }
+      })
+      .catch((x) => {
+        if (alive) {
+          setSalones([]);
+          setErr((e) => ({ ...e, salonId: x.message || "No pudimos cargar los salones disponibles." }));
+        }
+      })
+      .finally(() => { if (alive) setSalonesBusy(false); });
     return () => { alive = false; };
   }, [usaSalon, fecha, cantidadPersonas]);
 
@@ -735,38 +1246,40 @@ function RequestForm({ data, seed, goto }) {
     const e = {};
     if (!tipo) e.tipo = "Elegí el tipo de evento.";
     if (!fecha) e.fecha = "Elegí la fecha del evento.";
-    if (usaSalon && !salonId) e.salonId = "Elegí un salón disponible.";
-    if (!usaSalon && !direccion.trim()) e.direccionEvento = "Ingresá la dirección del evento.";
-    if (!usaSalon && fecha && beforeEvent >= tomorrow && !visita) e.fechaVisitaSalon = "Elegí una fecha previa para la reunión.";
+    if (usaSalon && !salonId) e.salonId = "Elegí un salón disponible de Arkenas.";
+    if (!usaSalon && !direccionEvento.trim()) e.direccionEvento = "Ingresá la dirección del evento.";
     setErr(e);
-    if (Object.keys(e).length) {
+    if (e.tipo || e.fecha) {
       const el = document.getElementById(e.tipo ? "campo-tipo" : "campo-fecha");
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
     setBusy(true);
-    const payload = {
-      tipoEvento: tipo,
-      cantidadPersonas: cantidadPersonas === "" ? null : Number(cantidadPersonas),
-      tematica: tema.trim(),
-      fotosReferencia: fotos.map((f) => f.file),
-      servicios: Object.entries(servicios).map(([proveedorId, v]) => ({
-        proveedorId,
-        observaciones: v.obs.trim(),
-      })),
-      quiereFotografia: fotografia,
-      fechaEvento: fecha,
-      usaSalonArkenas: usaSalon,
-      fechaVisitaSalon: !usaSalon && visita ? visita : null,
-      direccionEvento: !usaSalon ? direccion.trim() : null,
-      salonId: usaSalon ? salonId : null,
-      catalogoBaseId: base ? base.id : null,
-    };
     try {
+      const payload = {
+        tipoEvento: tipo,
+        cantidadPersonas: cantidadPersonas === "" ? null : Number(cantidadPersonas),
+        tematica: tema.trim(),
+        fotosReferencia: fotos.map((f) => f.file),
+        servicios: Object.entries(servicios).map(([proveedorId, v]) => ({
+          proveedorId,
+          observaciones: v.obs.trim(),
+        })),
+        quiereFotografia: fotografia,
+        fechaEvento: fecha,
+        usaSalonArkenas: usaSalon,
+        salonId: usaSalon ? salonId : null,
+        direccionEvento: usaSalon ? null : direccionEvento.trim(),
+        fechaVisitaSalon: !usaSalon && visita ? visita : null,
+        catalogoBaseId: base ? base.id : null,
+      };
       await api.submitRequest(payload);
       setSent({ tipo, fecha });
     } catch (x) {
-      setErr((current) => ({ ...current, general: x.message || "No pudimos enviar la solicitud." }));
+      setErr((current) => ({
+        ...current,
+        [x.field || "general"]: x.message || "No pudimos enviar la solicitud.",
+      }));
     } finally {
       setBusy(false);
     }
@@ -865,7 +1378,7 @@ function RequestForm({ data, seed, goto }) {
         <h2>Servicios</h2>
         <p className="hint">Elegí uno o más de nuestros proveedores e indicá tus observaciones.</p>
         <div className="svc-list">
-          {data.providers.map((p) => {
+          {data.providers.filter((p) => p.cuit).map((p) => {
             const on = !!servicios[p.id];
             return (
               <div key={p.id} className={`svc${on ? " on" : ""}`}>
@@ -901,46 +1414,59 @@ function RequestForm({ data, seed, goto }) {
         {err.fecha && <p className="msg-err" role="alert">{err.fecha}</p>}
 
         <div style={{ marginTop: "1.6rem" }}>
-          <Switch checked={usaSalon} onChange={(v) => { setUsaSalon(v); setSalonId(""); setVisita(""); }} label="Quiero usar el salón de Arkenas" desc="Si lo elegís, mostramos únicamente salones disponibles para tu fecha y cantidad." />
+          <Switch checked={usaSalon} onChange={(v) => { setUsaSalon(v); setSalonId(""); if (!v) setVisita(""); }} label="Quiero usar el salón de Arkenas" desc="Podés elegir un día anterior para visitarlo y conocerlo." />
         </div>
-
-        {usaSalon ? (
-          <div style={{ marginTop: "1rem" }}>
-            {!fecha ? <p className="notice">Primero elegí la fecha del evento.</p> : loadingSalones ? <p className="muted">Buscando salones disponibles…</p> : salones.length === 0 ? <p className="notice">No hay salones disponibles para esa fecha/cantidad. Probá otra fecha.</p> : (
-              <div className="svc-list">
-                {salones.map((s) => (
-                  <button key={s.id} type="button" className={`svc-head${String(salonId) === String(s.id) ? "" : ""}`} onClick={() => setSalonId(String(s.id))} aria-pressed={String(salonId) === String(s.id)}>
-                    <span className="check" aria-hidden="true">{String(salonId) === String(s.id) ? "✓" : ""}</span>
-                    <span><strong>{s.name}</strong><span className="muted small block">{s.address}. Hasta {s.capacity} personas.</span></span>
-                  </button>
-                ))}
-              </div>
-            )}
+        {usaSalon && fecha && (
+          <div className="field">
+            <label htmlFor="salon-select">Salón disponible</label>
+            <select
+              id="salon-select"
+              className="input"
+              value={salonId}
+              onChange={(e) => { setSalonId(e.target.value); setErr((e0) => ({ ...e0, salonId: undefined })); }}
+              disabled={salonesBusy}
+            >
+              <option value="">{salonesBusy ? "Buscando salones disponibles…" : "Seleccioná un salón"}</option>
+              {salones.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} · hasta {s.capacity} personas
+                </option>
+              ))}
+            </select>
             {err.salonId && <p className="msg-err" role="alert">{err.salonId}</p>}
+            {!salonesBusy && !salones.length && !err.salonId && (
+              <p className="notice">No hay salones disponibles para esa fecha y cantidad de personas.</p>
+            )}
           </div>
-        ) : (
+        )}
+        {!usaSalon && (
           <div style={{ marginTop: "1rem" }}>
             <div className="field">
               <label htmlFor="direccion-evento">Dirección del evento</label>
-              <input id="direccion-evento" className={`input${err.direccionEvento ? " err" : ""}`} value={direccion} onChange={(e) => setDireccion(e.target.value)} placeholder="Ej: Av. Rivadavia 2400, CABA" />
+              <input
+                id="direccion-evento"
+                className={`input${err.direccionEvento ? " err" : ""}`}
+                value={direccionEvento}
+                onChange={(e) => { setDireccionEvento(e.target.value); setErr((e0) => ({ ...e0, direccionEvento: undefined })); }}
+                placeholder="Ej: Av. Santa Fe 1234, CABA"
+                autoComplete="street-address"
+              />
               {err.direccionEvento && <p className="msg-err" role="alert">{err.direccionEvento}</p>}
             </div>
             {!fecha ? (
-              <p className="notice" style={{ marginTop: "1rem" }}>Después de elegir la fecha del evento vas a poder coordinar la reunión previa.</p>
+              <p className="notice">Primero elegí la fecha del evento y después vas a poder elegir el día de la visita.</p>
             ) : beforeEvent < tomorrow ? (
-              <p className="notice" style={{ marginTop: "1rem" }}>Tu evento es muy pronto para agendar una visita previa. Elegí una fecha más lejana o escribinos desde Ayuda.</p>
+              <p className="notice">Tu evento es muy pronto para agendar una visita previa. Escribinos desde Ayuda y lo coordinamos.</p>
             ) : (
-              <div style={{ marginTop: "1rem" }}>
-                <p className="hint">Fecha de reunión previa (antes del {fmtDate(fecha)}).</p>
+              <>
+                <p className="hint">Día para visitar su salón (antes del {fmtDate(fecha)}).</p>
                 <Calendar value={visita} onChange={setVisita} unavailable={unavailable} minISO={tomorrow} maxISO={beforeEvent} />
-                {visita && <p className="picked">Reunión el {fmtDate(visita)}.</p>}
-                {err.fechaVisitaSalon && <p className="msg-err" role="alert">{err.fechaVisitaSalon}</p>}
-              </div>
+                {visita && <p className="picked">Visita el {fmtDate(visita)}.</p>}
+              </>
             )}
           </div>
         )}
       </section>
-      {err.general && <p className="msg-err" role="alert">{err.general}</p>}
 
       <div className="submit-bar">
         <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? "Enviando…" : "Enviar solicitud"}</button>
@@ -1068,7 +1594,9 @@ function GeneralReviewForm({ user, providers, onPost }) {
       setServiceRating(0); setProviderRatings({}); setText(""); setOk(true);
     } catch (x) {
       setErr(x.message || "No pudimos publicar el comentario.");
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -1108,7 +1636,7 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
   const addPhotos = (files) => {
     const space = Math.max(0, MAX_FOTOS - works.length);
     const list = Array.from(files).slice(0, space);
-    const next = [...works, ...list.map((f) => ({ id: null, title: f.name.replace(/\.[^.]+$/, ""), note: "Nuevo trabajo", img: URL.createObjectURL(f), blob: true, file: f }))];
+    const next = [...works, ...list.map((f) => ({ title: f.name.replace(/\.[^.]+$/, ""), note: "Nuevo trabajo", img: URL.createObjectURL(f), blob: true }))];
     setWorks(next);
     setOk(false);
     if (fileRef.current) fileRef.current.value = "";
@@ -1117,14 +1645,10 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
 
   const save = async () => {
     setBusy(true);
-    try {
-      await api.updateProviderProfile(provider.id, { desc: desc.trim(), works });
-      onUpdate(provider.id, { desc: desc.trim(), works });
-      setOk(true);
-    } catch (x) {
-      setOk(false);
-      window.alert(x.message || "No pudimos actualizar el perfil.");
-    } finally { setBusy(false); }
+    await api.updateProviderProfile(provider.id, { desc: desc.trim(), works });
+    onUpdate(provider.id, { desc: desc.trim(), works });
+    setBusy(false);
+    setOk(true);
   };
 
   return (
@@ -1178,38 +1702,44 @@ function HelpPage({ goto }) {
   const [msgs, setMsgs] = useState([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [idea, setIdea] = useState("");
-  const [ideaFiles, setIdeaFiles] = useState([]);
-  const [ideaOk, setIdeaOk] = useState(false);
-  const [ideaBusy, setIdeaBusy] = useState(false);
+  const [asked, setAsked] = useState(false);
   const logRef = useRef(null);
 
   useEffect(() => {
-    api.getChat().then((chat) => setMsgs(chat.messages || [])).catch(() => setMsgs([{ id: 0, from: "sys", text: "No pudimos cargar el chat. Probá nuevamente." }]));
+    let alive = true;
+    api.getSupportChat()
+      .then((chat) => {
+        if (!alive) return;
+        const loaded = (chat.messages || []).map((m) => ({
+          id: m.id,
+          from: m.from === "me" ? "me" : "admin",
+          text: m.text,
+        }));
+        setMsgs(loaded.length ? loaded : [
+          { id: 0, from: "admin", text: "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos a armarlo." },
+        ]);
+      })
+      .catch(() => {
+        if (alive) setMsgs([{ id: 0, from: "admin", text: "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos a armarlo." }]);
+      });
+    return () => { alive = false; };
   }, []);
-  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [msgs]);
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [msgs]);
 
   const send = async (raw) => {
     const t = (raw ?? text).trim();
     if (!t || busy) return;
     setText(""); setBusy(true);
-    try {
-      await api.sendConsulta(t);
-      setMsgs((m) => [...m, { id: Date.now(), from: "me", text: t }]);
-    } catch (x) {
-      setMsgs((m) => [...m, { id: Date.now(), from: "sys", text: x.message || "No pudimos enviar el mensaje." }]);
-    } finally { setBusy(false); }
-  };
-
-  const sendIdea = async () => {
-    if (idea.trim().length < 10) return;
-    setIdeaBusy(true); setIdeaOk(false);
-    try {
-      await api.sendSuggestion(idea.trim(), ideaFiles);
-      setIdea(""); setIdeaFiles([]); setIdeaOk(true);
-    } catch (x) {
-      setIdeaOk(false); window.alert(x.message || "No pudimos enviar la idea.");
-    } finally { setIdeaBusy(false); }
+    setMsgs((m) => [...m, { id: Date.now(), from: "me", text: t }]);
+    await api.sendConsulta(t);
+    if (!asked) {
+      setMsgs((m) => [...m, { id: Date.now() + 1, from: "sys", text: "Recibimos tu consulta. Un administrador te responde por este medio." }]);
+      setAsked(true);
+    }
+    setBusy(false);
   };
 
   return (
@@ -1221,16 +1751,9 @@ function HelpPage({ goto }) {
         <div className="chips col">
           {SUGGESTIONS.map((s) => (<button key={s} className="chip" onClick={() => send(s)}>{s}</button>))}
         </div>
-        <div className="review-box" style={{ marginTop: "2rem" }}>
-          <h3 className="sub">Tengo una idea para sumar a la plataforma</h3>
-          <p className="hint">Contanos qué tipo de evento querés que agreguemos y adjuntá referencias.</p>
-          <textarea className="input textarea" rows={4} value={idea} onChange={(e) => { setIdea(e.target.value); setIdeaOk(false); }} placeholder="Ej: Me gustaría ver paquetes para una fiesta temática de graduación…" />
-          <input type="file" accept="image/*" multiple onChange={(e) => setIdeaFiles(Array.from(e.target.files || []).slice(0, MAX_FOTOS))} style={{ marginTop: ".8rem" }} />
-          {ideaOk && <p className="ok-text">Idea recibida exitosamente.</p>}
-          <button className="btn btn-primary btn-sm" onClick={sendIdea} disabled={ideaBusy || idea.trim().length < 10} style={{ marginTop: ".8rem" }}>{ideaBusy ? "Enviando…" : "Enviar idea"}</button>
-        </div>
         <p className="muted" style={{ marginTop: "1.6rem" }}>
-          ¿Preferís mirar opciones primero? <button className="link" onClick={() => goto("catalog")}>Ver el catálogo de eventos</button>
+          ¿Preferís mirar opciones primero?{" "}
+          <button className="link" onClick={() => goto("catalog")}>Ver el catálogo de eventos</button>
         </p>
       </div>
       <div className="chat">
@@ -1241,7 +1764,6 @@ function HelpPage({ goto }) {
           <input className="input" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && send()} placeholder="Escribí tu consulta" aria-label="Tu consulta" />
           <button className="btn btn-primary" onClick={() => send()} disabled={busy || !text.trim()}>Enviar</button>
         </div>
-        <button className="link" style={{ marginTop: ".8rem" }} onClick={() => api.closeChat().then(() => setMsgs((m) => [...m, { id: Date.now(), from: "sys", text: "Chat finalizado. Podés iniciar una nueva consulta cuando quieras." }])).catch(() => {})}>Finalizar chat</button>
       </div>
     </div>
   );
@@ -1327,139 +1849,18 @@ function CatalogPage({ data, goto }) {
   );
 }
 
-function ClientEventsPage({ goto, onLogout }) {
-  const [events, setEvents] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [report, setReport] = useState(null);
-  const [desc, setDesc] = useState("");
-  const [file, setFile] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
-
-  const load = () => api.getMyEvents().then(setEvents).finally(() => setLoading(false));
-  useEffect(() => { load(); }, []);
-
-  const sendReport = async () => {
-    if (!report || desc.trim().length < 5 || !file) return;
-    setBusy(true); setMsg("");
-    try {
-      await api.reportProvider(report.eventId, report.provider.cuit, desc.trim(), file);
-      setMsg("Reporte enviado exitosamente.");
-      setDesc(""); setFile(null); setReport(null);
-    } catch (x) { setMsg(x.message || "No pudimos enviar el reporte."); }
-    finally { setBusy(false); }
-  };
-
-  return (
-    <div className="wrap">
-      <h1 className="page-title">Mis eventos</h1>
-      <p className="sec-sub">Consultá tus solicitudes y reportá a un proveedor que haya participado de un evento.</p>
-      {loading ? <div className="loading">Cargando…</div> : events.length === 0 ? <p className="muted">Todavía no tenés eventos registrados.</p> : (
-        <div className="paths">
-          {events.map((e) => (
-            <article className="path" key={e.id}>
-              <h3>{e.type} · {fmtDate(e.date)}</h3>
-              <p className="muted">{e.address} · {e.guests || "Cantidad por definir"} invitados · Estado: {e.status}</p>
-              <p>{e.description}</p>
-              {e.providers.length > 0 && <div style={{ marginTop: "1rem" }}><strong>Proveedores</strong>{e.providers.map((p) => (
-                <div key={p.cuit} className="row" style={{ justifyContent: "space-between", marginTop: ".5rem" }}>
-                  <span>{p.name} <span className="muted small">{p.category}</span></span>
-                  <button className="btn btn-outline btn-sm" onClick={() => { setReport({ eventId: e.id, provider: p }); setMsg(""); }}>Reportar proveedor</button>
-                </div>
-              ))}</div>}
-            </article>
-          ))}
-        </div>
-      )}
-      {msg && <p className={msg.startsWith("Reporte enviado") ? "ok-text" : "msg-err"} role="status">{msg}</p>}
-      {report && <Modal onClose={() => setReport(null)} label="Reportar proveedor">
-        <div className="modal-body">
-          <h2>Reportar a {report.provider.name}</h2>
-          <p className="muted">El reporte necesita una descripción y una foto como prueba.</p>
-          <textarea className="input textarea" rows={5} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Contá qué ocurrió y por qué lo reportás." />
-          <input type="file" accept="image/*" onChange={(e) => setFile((e.target.files || [])[0] || null)} style={{ marginTop: ".8rem" }} />
-          <div className="row" style={{ marginTop: "1rem" }}>
-            <button className="btn btn-primary" onClick={sendReport} disabled={busy || desc.trim().length < 5 || !file}>{busy ? "Enviando…" : "Enviar reporte"}</button>
-            <button className="btn btn-outline" onClick={() => setReport(null)}>Cancelar</button>
-          </div>
-        </div>
-      </Modal>}
-    </div>
-  );
-}
-
-function AccountPage({ onDeleted }) {
-  const [account, setAccount] = useState(null);
-  const [deleteState, setDeleteState] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
-  useEffect(() => { api.getAccount().then(setAccount).catch((x) => setMsg(x.message || "No pudimos cargar tu cuenta.")); }, []);
-  const askDelete = async () => {
-    setMsg("");
-    try { setDeleteState(await api.canDeleteAccount()); } catch (x) { setMsg(x.message || "No pudimos validar la eliminación."); }
-  };
-  const confirmDelete = async () => {
-    setBusy(true); setMsg("");
-    try { await api.deleteAccount(); localStorage.removeItem("arkenas_token"); onDeleted(); }
-    catch (x) { setMsg(x.message || "No se pudo eliminar la cuenta."); }
-    finally { setBusy(false); }
-  };
-  return (
-    <div className="wrap narrow">
-      <h1 className="page-title">Mi cuenta</h1>
-      <p className="sec-sub">Estos son los datos con los que te registraste. La contraseña no se muestra.</p>
-      {!account ? <div className="loading">Cargando…</div> : (
-        <div className="review-box">
-          <dl className="detail">
-            <div><dt>Nombre</dt><dd>{account.nombre}</dd></div>
-            <div><dt>DNI / CUIT</dt><dd>{account.dni}</dd></div>
-            <div><dt>Correo</dt><dd>{account.correo}</dd></div>
-            <div><dt>Teléfono</dt><dd>{account.telefono || "-"}</dd></div>
-            <div><dt>Contraseña</dt><dd>••••••••••</dd></div>
-          </dl>
-          <button className="btn btn-outline" onClick={askDelete} style={{ marginTop: "1rem" }}>Eliminar cuenta de usuario</button>
-        </div>
-      )}
-      {msg && <p className="msg-err" role="alert">{msg}</p>}
-      {deleteState && <Modal onClose={() => setDeleteState(null)} label="Eliminar cuenta">
-        <div className="modal-body">
-          <h2>{deleteState.canDelete ? "¿Querés eliminar tu cuenta?" : "No se puede eliminar todavía"}</h2>
-          <p className="muted">{deleteState.canDelete ? "La eliminación es permanente y perderás tus datos de acceso." : deleteState.reason}</p>
-          {deleteState.canDelete && <div className="row"><button className="btn btn-primary" onClick={confirmDelete} disabled={busy}>{busy ? "Eliminando…" : "Sí, quiero eliminar mi cuenta"}</button><button className="btn btn-outline" onClick={() => setDeleteState(null)}>No, quiero mantener mi cuenta</button></div>}
-        </div>
-      </Modal>}
-    </div>
-  );
-}
-
 /* ============================ APP ============================ */
 
 export default function App() {
   // session: null | { type: "cliente", data: user } | { type: "proveedor", data: providerAcc }
-  const [session, setSession] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("arkenas_session") || "null"); } catch { return null; }
-  });
+  const [session, setSession] = useState(null);
   const [view, setView] = useState("home");
   const [data, setData] = useState(null);
-  const [eventTypes, setEventTypes] = useState([]);
   const [seed, setSeed] = useState({ base: null, tipo: "", nonce: 0 });
-  const [loadError, setLoadError] = useState("");
 
+  // Carga los datos solo después de iniciar sesión (cliente o proveedor)
   useEffect(() => {
-    if (session) localStorage.setItem("arkenas_session", JSON.stringify(session)); else localStorage.removeItem("arkenas_session");
-  }, [session]);
-
-  // Los tipos de evento se necesitan incluso antes del login para el hero de acceso.
-  useEffect(() => {
-    let alive = true;
-    api.getEventTypes().then((items) => { if (alive) setEventTypes(Array.isArray(items) ? items : []); }).catch(() => { if (alive) setEventTypes([]); });
-    return () => { alive = false; };
-  }, []);
-
-  // El resto de datos se carga después de iniciar sesión.
-  useEffect(() => {
-    if (!session) { setData(null); setLoadError(""); return; }
-    setLoadError("");
+    if (!session) { setData(null); return; }
     let alive = true;
     Promise.all([
       api.getEventTypes(),
@@ -1467,12 +1868,12 @@ export default function App() {
       api.getCatalog(),
       api.getUnavailableDates(),
       api.getGeneralComments(),
-    ]).then(([loadedEventTypes, providers, catalog, booked, comments]) => {
-      if (alive) {
-        setEventTypes(Array.isArray(loadedEventTypes) ? loadedEventTypes : []);
-        setData({ eventTypes: loadedEventTypes, providers, catalog, booked, comments });
-      }
-    }).catch((x) => { if (alive) { setLoadError(x.message || "No pudimos cargar los datos del sistema."); setData(null); } });
+    ]).then(([eventTypes, providers, catalog, booked, comments]) => {
+      if (alive) setData({ eventTypes, providers, catalog, booked, comments });
+    }).catch((x) => {
+      if (alive) setData({ eventTypes: EVENT_TYPES, providers: PROVIDERS, catalog: CATALOG, booked: [], comments: [] });
+      console.error("No se pudieron cargar los datos de Arkenas:", x);
+    });
     return () => { alive = false; };
   }, [session]);
 
@@ -1481,7 +1882,7 @@ export default function App() {
     setView(v);
     if (typeof window !== "undefined") window.scrollTo({ top: 0 });
   };
-  const logout = () => { localStorage.removeItem("arkenas_token"); localStorage.removeItem("arkenas_session"); setSession(null); setView("home"); };
+  const logout = () => { localStorage.removeItem("arkenas_token"); setSession(null); setData(null); setView("home"); };
 
   const addComment = (c) => setData((d) => ({ ...d, comments: [c, ...d.comments] }));
   const updateProvider = (id, patch) =>
@@ -1492,7 +1893,6 @@ export default function App() {
       <style>{CSS}</style>
       {!session ? (
         <AuthScreen
-          eventTypes={eventTypes}
           onLogin={(u) => setSession({ type: "cliente", data: u })}
           onProviderLogin={(acc) => setSession({ type: "proveedor", data: acc })}
         />
@@ -1509,7 +1909,7 @@ export default function App() {
           </nav>
           <main>
             {!data ? (
-              <div className="loading">{loadError || "Cargando…"}</div>
+              <div className="loading">Cargando…</div>
             ) : (
               <ProviderDashboard providerAcc={session.data} data={data} onUpdate={updateProvider} />
             )}
@@ -1521,19 +1921,15 @@ export default function App() {
           <Navbar view={view} goto={goto} user={session.data} onLogout={logout} />
           <main>
             {!data ? (
-              <div className="loading">{loadError || "Cargando…"}</div>
+              <div className="loading">Cargando…</div>
             ) : view === "home" ? (
               <Home data={data} goto={goto} />
             ) : view === "form" ? (
               <RequestForm key={seed.nonce} data={data} seed={seed} goto={goto} />
-            ) : view === "events" ? (
-              <ClientEventsPage goto={goto} onLogout={logout} />
             ) : view === "providers" ? (
               <ProvidersPage data={data} user={session.data} onAddComment={addComment} />
             ) : view === "catalog" ? (
               <CatalogPage data={data} goto={goto} />
-            ) : view === "account" ? (
-              <AccountPage onDeleted={logout} />
             ) : (
               <HelpPage goto={goto} />
             )}
