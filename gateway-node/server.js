@@ -52,26 +52,29 @@ function proxyError(_err, _req, res) {
   }
 }
 
-const apiProxy = createProxyMiddleware({
-  target: `${pythonTarget}/api`,
+const pythonProxy = createProxyMiddleware({
+  target: pythonTarget,
   changeOrigin: true,
   xfwd: true,
+
+  pathFilter: (pathname) =>
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname === "/uploads" ||
+    pathname.startsWith("/uploads/"),
+
   on: {
-    error: proxyError
-  }
+    proxyReq(proxyReq, req) {
+      console.log(
+        `[PROXY] ${req.method} ${req.originalUrl} -> ${pythonTarget}${proxyReq.path}`
+      );
+    },
+
+    error: proxyError,
+  },
 });
 
-const uploadsProxy = createProxyMiddleware({
-  target: `${pythonTarget}/uploads`,
-  changeOrigin: true,
-  xfwd: true,
-  on: {
-    error: proxyError
-  }
-});
-
-app.use("/api", apiProxy);
-app.use("/uploads", uploadsProxy);
+app.use(pythonProxy);
 
 app.use(express.static(dist));
 
