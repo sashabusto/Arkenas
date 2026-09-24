@@ -217,6 +217,21 @@ CREATE TABLE IF NOT EXISTS MensajeSoporte (
         FOREIGN KEY (IDChat) REFERENCES ChatSoporte(IDChat) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS PagoSena (
+    IDPago INT NOT NULL AUTO_INCREMENT,
+    IDEvento INT NOT NULL,
+    Usuario BIGINT NOT NULL,
+    Monto DECIMAL(14,2) NOT NULL,
+    Metodo ENUM('EFECTIVO','TARJETA') NOT NULL,
+    Estado ENUM('CONFIRMADO','PENDIENTE') NOT NULL DEFAULT 'CONFIRMADO',
+    Fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (IDPago),
+    UNIQUE KEY uq_pago_evento_usuario (IDEvento, Usuario),
+    KEY idx_pago_evento (IDEvento, Usuario),
+    CONSTRAINT fk_pago_evento_usuario
+        FOREIGN KEY (IDEvento, Usuario) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS Reportes (
     IDReporte INT NOT NULL AUTO_INCREMENT,
     Descripcion VARCHAR(500) NOT NULL,

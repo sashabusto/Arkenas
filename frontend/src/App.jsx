@@ -2,74 +2,28 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 
 /* =====================================================================
    ARKENAS · Organizador de eventos
-   Front-end en React (un solo archivo, listo para pegar en src/App.jsx)
+   Front-end en React + Vite conectado al gateway Node/Express y a la
+   API Python/FastAPI con MySQL.
 
-   CÓMO SE CONECTA CON MySQL (para tu amigo)
+   CAPA DE DATOS
    ---------------------------------------------------------------------
-   Toda la comunicación con el servidor está en el objeto `api` (sección
-   "CAPA DE DATOS"). Hoy devuelve datos de ejemplo. Para conectarlo,
-   solo hay que reemplazar el cuerpo de cada función por un fetch():
+   La interfaz usa endpoints reales para autenticación, eventos, catálogo,
+   proveedores, sugerencias, chat privado con soporte, comentarios,
+   reportes, pagos de seña y gestión de cuenta. El frontend solo presenta
+   estas reglas; las validaciones de permisos se repiten en backend.
 
-     api.login(...)                POST /api/auth/login          (clientes)
-     api.register(...)             POST /api/auth/registro        (clientes)
-     api.providerLogin(...)        POST /api/proveedores/login    (proveedores)
-     api.getEventTypes()           GET  /api/tipos-evento
-     api.getProviders()            GET  /api/proveedores  (con FotosProveedor)
-     api.getCatalog()              GET  /api/catalogo
-     api.getUnavailableDates()     GET  /api/fechas-no-disponibles
-     api.submitRequest(...)        POST /api/solicitudes  (multipart, con fotos)
-     api.sendConsulta(...)         POST /api/consultas
-     api.getGeneralComments()      GET  /api/comentarios
-     api.postGeneralComment(...)   POST /api/comentarios
-     api.updateProviderProfile(...) PUT /api/proveedores/:cuit (multipart, fotos)
+   FUNCIONES PRINCIPALES
+   - Clientes: registro/login por correo o DNI/CUIT, creación y modificación
+     de eventos, cancelación con anticipación mínima, seña, proveedores,
+     sugerencias, chat, comentarios, reportes y eliminación de cuenta.
+   - Proveedores: login creado por administrador, edición de perfil y galería.
+   - Administrador: reportes, evaluaciones, altas/bajas de proveedores y
+     clientes, orden del catálogo y atención del chat de soporte.
 
-   MAPEO CON TU BASE (Usuario, Proveedor, Comentarios, FotosProveedor, etc.)
-   ---------------------------------------------------------------------
-   - Usuario(DNIoCUIT, Correo, Contrasena, Nombre) → clientes. El campo
-     "usuario" que pide el login de clientes en este front podés mapearlo
-     al Correo (o agregar una columna Usuario si preferís login por
-     nombre de usuario en vez de correo).
-   - Proveedor(CUIT, StockInicial, DescProducto) + FotosProveedor(ID, Foto,
-     CUIT) → esto ya encaja perfecto con la sección nueva de "cada
-     proveedor sube sus propias fotos": DescProducto = la descripción que
-     edita el proveedor, FotosProveedor = su galería.
-   - OJO: la tabla Proveedor no tiene forma de iniciar sesión (no tiene
-     usuario/contraseña). Como los administradores les crean la cuenta,
-     hace falta agregar eso. La forma más simple: dos columnas más en
-     Proveedor (Usuario VARCHAR, Contrasena VARCHAR) o una tabla aparte
-     ProveedorCuenta(CUIT, Usuario, Contrasena). En este front lo simulo
-     con el array PROVIDER_USERS de más abajo.
-   - Comentarios(IDComentario, Descripcion, Puntuacion, Usuario) sirve
-     para el comentario general + la puntuación general al servicio de
-     Arkenas. Pero como un mismo comentario ahora puede calificar a
-     VARIOS proveedores a la vez (no solo a uno), hace falta una tabla
-     intermedia nueva, por ejemplo:
-
-       CREATE TABLE ComentarioProveedor (
-         IDComentario INT NOT NULL,
-         Usuario INT NOT NULL,
-         CUIT INT NOT NULL,
-         Puntuacion FLOAT NOT NULL,
-         PRIMARY KEY (IDComentario, Usuario, CUIT),
-         FOREIGN KEY (IDComentario, Usuario)
-             REFERENCES Comentarios(IDComentario, Usuario),
-         FOREIGN KEY (CUIT)
-             REFERENCES Proveedor(CUIT)
-       );
-
-     Así "Puntuacion" de Comentarios queda como la puntuación general a
-     Arkenas, y cada fila de ComentarioProveedor guarda la estrellita
-     que le puso ese cliente a cada proveedor que contrató.
-
-   IMPORTANTE: las validaciones de login y la regla "solo comenta quien
-   contrató al proveedor para calificarlo" tienen que repetirse en el
-   backend. El front solo las muestra; no es seguro validar contraseñas
-   ni permisos acá.
-
-   FOTOS: en EVENT_TYPES hay un campo `img`. Poné la ruta de tu foto
-   (por ejemplo "/img/casamiento.jpg") y el carrusel la usa en lugar del
-   fondo de color. Lo mismo con `img` en los trabajos (`works`) de cada
-   proveedor.
+   FOTOS
+   Las imágenes se validan en frontend y backend. Los nuevos archivos se
+   guardan en /uploads y las galerías existentes pueden conservar rutas
+   locales /Imagenes además de las rutas persistentes /uploads.
    ===================================================================== */
 
 /* ============================ DATOS DE EJEMPLO ============================ */
@@ -364,11 +318,12 @@ const api = {
       correo: u.correo || u.usuario,
       dni: String(u.dni ?? u.id ?? ""),
       contrataciones,
+      contratacionesCalificables: (u.contratacionesCalificables || []).map((cuit) => providerUiIdFromCuit(cuit)),
     };
   },
 
   // POST /api/auth/registro
-  async register({ nombre, telefono, dni, usuario, password, repetirPassword }) {
+  async register({ nombre, telefono, dni, usuario, password, repetirPassword, mayorEdad }) {
     return request("/api/auth/registro", {
       method: "POST",
       body: JSON.stringify({
@@ -378,6 +333,7 @@ const api = {
         correo: usuario.trim(),
         password,
         repetirPassword: repetirPassword ?? password,
+        mayorEdad: !!mayorEdad,
       }),
     });
   },
@@ -540,6 +496,75 @@ const api = {
       method: "POST",
       body: JSON.stringify({ mensaje: String(mensaje || "").trim() }),
     });
+  },
+
+  // GET /api/mis-eventos
+  async getMyEvents() {
+    return request("/api/mis-eventos");
+  },
+
+  // PUT /api/mis-eventos/:id
+  async updateEvent(eventId, payload) {
+    const services = (payload.servicios || []).map((item) => ({
+      proveedorId: String(providerCuitFromUiId(item.proveedorId) ?? item.proveedorId),
+      observaciones: String(item.observaciones || "").trim(),
+    }));
+    return request(`/api/mis-eventos/${eventId}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        fechaEvento: payload.fechaEvento,
+        usaSalonArkenas: !!payload.usaSalonArkenas,
+        salonId: payload.usaSalonArkenas ? Number(payload.salonId) : null,
+        direccionEvento: payload.usaSalonArkenas ? null : String(payload.direccionEvento || "").trim(),
+        fechaVisitaSalon: payload.usaSalonArkenas ? null : payload.fechaVisitaSalon || null,
+        servicios: services,
+      }),
+    });
+  },
+
+  // POST /api/mis-eventos/:id/cancelar
+  async cancelEvent(eventId) {
+    return request(`/api/mis-eventos/${eventId}/cancelar`, { method: "POST" });
+  },
+
+  // POST /api/mis-eventos/:id/sena
+  async payDeposit(eventId, { monto, metodo }) {
+    return request(`/api/mis-eventos/${eventId}/sena`, {
+      method: "POST",
+      body: JSON.stringify({ monto: Number(monto), metodo }),
+    });
+  },
+
+  // POST /api/mis-eventos/:id/reportes (multipart)
+  async reportProvider(eventId, { proveedor, descripcion, foto }) {
+    const fd = new FormData();
+    fd.append("proveedor", String(providerCuitFromUiId(proveedor) ?? proveedor));
+    fd.append("descripcion", String(descripcion || "").trim());
+    fd.append("foto", foto);
+    return request(`/api/mis-eventos/${eventId}/reportes`, { method: "POST", body: fd });
+  },
+
+  // POST /api/sugerencias (multipart)
+  async submitSuggestion({ descripcion, fotos }) {
+    const fd = new FormData();
+    fd.append("descripcion", String(descripcion || "").trim());
+    for (const file of fotos || []) fd.append("fotos", file);
+    return request("/api/sugerencias", { method: "POST", body: fd });
+  },
+
+  // GET /api/cuenta
+  async getAccount() {
+    return request("/api/cuenta");
+  },
+
+  // GET /api/cuenta/puede-eliminar
+  async canDeleteAccount() {
+    return request("/api/cuenta/puede-eliminar");
+  },
+
+  // DELETE /api/cuenta
+  async deleteAccount() {
+    return request("/api/cuenta", { method: "DELETE" });
   },
 
   // POST /api/comentarios
@@ -953,7 +978,7 @@ function LoginForm({ onLogin, notice }) {
 }
 
 function RegisterForm({ onDone }) {
-  const [f, setF] = useState({ nombre: "", telefono: "", dni: "", usuario: "", password: "", repetirPassword: "" });
+  const [f, setF] = useState({ nombre: "", telefono: "", dni: "", usuario: "", password: "", repetirPassword: "", mayorEdad: false });
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF((v) => ({ ...v, [k]: e.target.value }));
@@ -966,6 +991,7 @@ function RegisterForm({ onDone }) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.usuario.trim())) e.usuario = "Ingresá un correo electrónico válido.";
     if (f.password.length < 8) e.password = "La contraseña debe tener al menos 8 caracteres.";
     if (f.password !== f.repetirPassword) e.repetirPassword = "Las contraseñas no coinciden.";
+    if (!f.mayorEdad) e.mayorEdad = "Debés confirmar que sos mayor de edad para crear la cuenta.";
     setErr(e);
     if (Object.keys(e).length) return;
     setBusy(true);
@@ -988,6 +1014,11 @@ function RegisterForm({ onDone }) {
       <TextField label="Correo electrónico" id="r-usuario" value={f.usuario} onChange={set("usuario")} error={err.usuario} autoComplete="email" />
       <TextField label="Contraseña" id="r-pass" type="password" value={f.password} onChange={set("password")} error={err.password} onEnter={submit} autoComplete="new-password" />
       <TextField label="Repetir contraseña" id="r-pass2" type="password" value={f.repetirPassword} onChange={set("repetirPassword")} error={err.repetirPassword} onEnter={submit} autoComplete="new-password" />
+      <label className="check-row">
+        <input type="checkbox" checked={f.mayorEdad} onChange={(e) => { setF((v) => ({ ...v, mayorEdad: e.target.checked })); setErr((v) => ({ ...v, mayorEdad: undefined })); }} />
+        <span>Declaro que soy mayor de edad y acepto las políticas de uso de Arkenas.</span>
+      </label>
+      {err.mayorEdad && <p className="msg-err" role="alert">{err.mayorEdad}</p>}
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
       <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Creando cuenta…" : "Crear cuenta"}</button>
     </div>
@@ -1075,7 +1106,10 @@ const NAV = [
   ["form", "Solicitar evento"],
   ["providers", "Proveedores y comentarios"],
   ["catalog", "Catálogo"],
+  ["events", "Mis eventos"],
+  ["suggestions", "Tengo una idea"],
   ["help", "Ayuda"],
+  ["account", "Mi cuenta"],
 ];
 
 function Navbar({ view, goto, user, onLogout }) {
@@ -1142,6 +1176,11 @@ function Home({ data, goto }) {
             <h3>No sé por dónde empezar</h3>
             <p>Escribile a un administrador y te ayudamos a definir tu evento paso a paso.</p>
             <button className="btn btn-outline" onClick={() => goto("help")}>Hablar con un administrador</button>
+          </div>
+          <div className="path">
+            <h3>Tengo una idea para Arkenas</h3>
+            <p>Mandanos propuestas de eventos o servicios que te gustaría encontrar en la plataforma.</p>
+            <button className="btn btn-outline" onClick={() => goto("suggestions")}>Enviar sugerencia</button>
           </div>
         </div>
       </section>
@@ -1246,11 +1285,12 @@ function RequestForm({ data, seed, goto }) {
     const e = {};
     if (!tipo) e.tipo = "Elegí el tipo de evento.";
     if (!fecha) e.fecha = "Elegí la fecha del evento.";
+    if (cantidadPersonas !== "" && (!Number.isInteger(Number(cantidadPersonas)) || Number(cantidadPersonas) < 1)) e.cantidadPersonas = "La cantidad de personas debe ser un número entero mayor a cero.";
     if (usaSalon && !salonId) e.salonId = "Elegí un salón disponible de Arkenas.";
     if (!usaSalon && !direccionEvento.trim()) e.direccionEvento = "Ingresá la dirección del evento.";
     setErr(e);
-    if (e.tipo || e.fecha) {
-      const el = document.getElementById(e.tipo ? "campo-tipo" : "campo-fecha");
+    if (Object.keys(e).length) {
+      const el = document.getElementById(e.tipo ? "campo-tipo" : e.fecha ? "campo-fecha" : "cantidad-personas");
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
@@ -1371,6 +1411,7 @@ function RequestForm({ data, seed, goto }) {
             value={cantidadPersonas}
             onChange={(e) => setCantidadPersonas(e.target.value)}
           />
+          {err.cantidadPersonas && <p className="msg-err" role="alert">{err.cantidadPersonas}</p>}
         </div>
       </section>
 
@@ -1475,6 +1516,249 @@ function RequestForm({ data, seed, goto }) {
   );
 }
 
+/* ============================ MIS EVENTOS ============================ */
+
+function MyEventsPage({ data }) {
+  const [events, setEvents] = useState([]);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [salons, setSalons] = useState([]);
+  const [salonsBusy, setSalonsBusy] = useState(false);
+  const [paying, setPaying] = useState(null);
+  const [payForm, setPayForm] = useState({ monto: "", metodo: "EFECTIVO" });
+  const [reporting, setReporting] = useState(null);
+  const [reportForm, setReportForm] = useState({ proveedor: "", descripcion: "", foto: null });
+  const [notice, setNotice] = useState("");
+
+  const load = async () => {
+    setBusy(true);
+    try {
+      const rows = await api.getMyEvents();
+      setEvents(rows);
+      setError("");
+    } catch (x) {
+      setError(x.message || "No pudimos cargar tus eventos.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    let alive = true;
+    if (!editForm?.usaSalonArkenas || !editForm.fechaEvento) { setSalons([]); return undefined; }
+    setSalonsBusy(true);
+    api.getSalons(editForm.fechaEvento, Number(editing?.guests) || 1)
+      .then((rows) => { if (alive) setSalons(rows); })
+      .catch(() => { if (alive) setSalons([]); })
+      .finally(() => { if (alive) setSalonsBusy(false); });
+    return () => { alive = false; };
+  }, [editForm?.usaSalonArkenas, editForm?.fechaEvento, editing?.guests]);
+
+  const startEdit = (event) => {
+    setEditing(event);
+    setEditForm({
+      fechaEvento: event.date,
+      usaSalonArkenas: event.usesArkenasSalon,
+      salonId: event.salon ? String(event.salon.id || "") : "",
+      direccionEvento: event.usesArkenasSalon ? "" : event.address || "",
+      fechaVisitaSalon: event.usesArkenasSalon ? "" : event.visitDate || "",
+      servicios: Object.fromEntries((event.providers || []).map((p) => [providerUiIdFromCuit(p.cuit), { obs: p.observaciones || "" }])),
+    });
+  };
+
+  const toggleProvider = (id) => setEditForm((f) => {
+    const servicios = { ...(f?.servicios || {}) };
+    if (servicios[id]) delete servicios[id]; else servicios[id] = { obs: "" };
+    return { ...f, servicios };
+  });
+
+  const saveEdit = async () => {
+    if (!editing || !editForm) return;
+    setNotice("");
+    try {
+      if (!editForm.fechaEvento) throw { message: "Elegí la fecha del evento." };
+      if (!editForm.usaSalonArkenas && (!editForm.direccionEvento.trim() || !editForm.fechaVisitaSalon)) throw { message: "Completá la dirección y la fecha de la reunión previa." };
+      if (editForm.usaSalonArkenas && !editForm.salonId) throw { message: "Elegí un salón disponible." };
+      await api.updateEvent(editing.id, editForm);
+      setEditing(null); setEditForm(null);
+      setNotice("El evento fue actualizado correctamente.");
+      await load();
+    } catch (x) {
+      setNotice(x.message || "No pudimos actualizar el evento.");
+    }
+  };
+
+  const cancel = async (event) => {
+    if (!event.canCancel || !window.confirm("¿Querés cancelar este evento? La acción no se puede deshacer.")) return;
+    try {
+      await api.cancelEvent(event.id);
+      setNotice("El evento fue cancelado.");
+      await load();
+    } catch (x) { setNotice(x.message || "No pudimos cancelar el evento."); }
+  };
+
+  const pay = async () => {
+    if (!paying) return;
+    const amount = Number(payForm.monto);
+    if (!amount || amount <= 0) { setNotice("Ingresá un importe de seña válido."); return; }
+    try {
+      await api.payDeposit(paying.id, payForm);
+      setPaying(null); setPayForm({ monto: "", metodo: "EFECTIVO" });
+      setNotice("La seña quedó registrada correctamente.");
+      await load();
+    } catch (x) { setNotice(x.message || "No pudimos registrar la seña."); }
+  };
+
+  const submitReport = async () => {
+    if (!reporting) return;
+    if (!reportForm.proveedor) { setNotice("Seleccioná el proveedor a reportar."); return; }
+    if (reportForm.descripcion.trim().length < 3) { setNotice("Describí el motivo del reporte."); return; }
+    if (!reportForm.foto) { setNotice("Adjuntá una foto como prueba."); return; }
+    if (!reportForm.foto.type.startsWith("image/")) { setNotice("La prueba debe ser una imagen."); return; }
+    try {
+      await api.reportProvider(reporting.id, reportForm);
+      setReporting(null); setReportForm({ proveedor: "", descripcion: "", foto: null });
+      setNotice("El reporte fue tomado exitosamente.");
+    } catch (x) { setNotice(x.message || "No pudimos enviar el reporte."); }
+  };
+
+  if (busy && !events.length) return <div className="loading">Cargando tus eventos…</div>;
+
+  return (
+    <div className="wrap">
+      <h1 className="page-title">Mis eventos</h1>
+      <p className="sec-sub">Consultá tus solicitudes, modificá la fecha o los servicios cuando corresponda, registrá la seña y gestioná cada evento desde un solo lugar.</p>
+      {notice && <p className="notice" role="status">{notice}</p>}
+      {error && <p className="msg-err" role="alert">{error}</p>}
+      {!events.length && !busy && <div className="empty"><h2>Todavía no tenés eventos</h2><p>Creá tu primera solicitud desde “Solicitar evento”.</p></div>}
+
+      <div className="event-grid">
+        {events.map((event) => (
+          <article className="event-card" key={event.id}>
+            <div className="event-card-head">
+              <div><span className="pill">#{event.id}</span><h2>{event.type}</h2></div>
+              <span className={`status status-${String(event.status).toLowerCase()}`}>{event.status}</span>
+            </div>
+            <dl className="detail">
+              <div><dt>Fecha</dt><dd>{fmtDate(event.date)}</dd></div>
+              <div><dt>Invitados</dt><dd>{event.guests || "A confirmar"}</dd></div>
+              <div><dt>Locación</dt><dd>{event.usesArkenasSalon ? (event.salon?.name || "Salón de Arkenas") : event.address}</dd></div>
+              {event.catalogPrice != null && <div><dt>Presupuesto del catálogo</dt><dd>{money(event.catalogPrice)}</dd></div>}
+              <div><dt>Seña</dt><dd>{event.payment?.paid ? `Registrada · ${money(event.payment.amount)}` : "Pendiente"}</dd></div>
+            </dl>
+            <div className="event-services">
+              <strong>Proveedores</strong>
+              {event.providers?.length ? <ul>{event.providers.map((p) => <li key={p.cuit}>{p.name}{p.observaciones ? ` · ${p.observaciones}` : ""}</li>)}</ul> : <p className="muted">Todavía no seleccionaste proveedores.</p>}
+            </div>
+            <div className="row">
+              {event.canEdit && <button className="btn btn-outline btn-sm" onClick={() => startEdit(event)}>Modificar</button>}
+              {!event.payment?.paid && event.status !== "CANCELADO" && <button className="btn btn-primary btn-sm" onClick={() => { setPaying(event); setPayForm({ monto: event.catalogPrice ? "" : "", metodo: "EFECTIVO" }); }}>Registrar seña</button>}
+              {event.canCancel ? <button className="btn btn-outline btn-sm" onClick={() => cancel(event)}>Cancelar</button> : event.cancelReason && event.status !== "CANCELADO" ? <span className="hint inline">{event.cancelReason}</span> : null}
+              {(event.status === "REALIZADO" || event.daysUntil < 0) && event.providers?.length > 0 && <button className="btn btn-outline btn-sm" onClick={() => { setReporting(event); setReportForm({ proveedor: String(event.providers[0].cuit), descripcion: "", foto: null }); }}>Reportar proveedor</button>}
+            </div>
+          </article>
+        ))}
+      </div>
+
+      {editing && editForm && (
+        <Modal onClose={() => { setEditing(null); setEditForm(null); }} label="Modificar evento">
+          <div className="modal-body">
+            <h2>Modificar evento #{editing.id}</h2>
+            <p className="hint">La modificación permite cambiar la fecha y los servicios seleccionados, además de la locación cuando corresponda.</p>
+            <div className="field"><label>Fecha del evento</label><input className="input" type="date" value={editForm.fechaEvento} onChange={(e) => setEditForm((f) => ({ ...f, fechaEvento: e.target.value }))} /></div>
+            <div className="field"><Switch checked={editForm.usaSalonArkenas} onChange={(v) => setEditForm((f) => ({ ...f, usaSalonArkenas: v, salonId: "", fechaVisitaSalon: v ? "" : f.fechaVisitaSalon }))} label="Usar salón de Arkenas" desc="Solo se mostrarán salones disponibles para la nueva fecha." /></div>
+            {editForm.usaSalonArkenas ? (
+              <div className="field"><label>Salón</label><select className="input" value={editForm.salonId} onChange={(e) => setEditForm((f) => ({ ...f, salonId: e.target.value }))}><option value="">{salonsBusy ? "Buscando…" : "Elegí un salón"}</option>{salons.map((s) => <option key={s.id} value={s.id}>{s.name} · hasta {s.capacity}</option>)}</select></div>
+            ) : (
+              <><div className="field"><label>Dirección</label><input className="input" value={editForm.direccionEvento} onChange={(e) => setEditForm((f) => ({ ...f, direccionEvento: e.target.value }))} /></div><div className="field"><label>Fecha previa de reunión</label><input className="input" type="date" value={editForm.fechaVisitaSalon} onChange={(e) => setEditForm((f) => ({ ...f, fechaVisitaSalon: e.target.value }))} /></div></>
+            )}
+            <div className="field"><label>Servicios y proveedores</label><div className="svc-list">{data.providers.filter((p) => p.cuit).map((p) => { const selected = !!editForm.servicios[p.id]; return <div key={p.id} className={`svc${selected ? " on" : ""}`}><button className="svc-head" onClick={() => toggleProvider(p.id)}><span className="check" aria-hidden="true">{selected ? "✓" : ""}</span><span><strong>{p.name}</strong><span className="muted small block">{p.category}</span></span></button>{selected && <div className="svc-body"><div className="field"><label>Observaciones</label><textarea className="input textarea" rows={2} value={editForm.servicios[p.id].obs} onChange={(e) => setEditForm((f) => ({ ...f, servicios: { ...f.servicios, [p.id]: { obs: e.target.value } } }))} /></div></div>}</div>; })}</div></div>
+            <div className="row"><button className="btn btn-primary" onClick={saveEdit}>Guardar cambios</button><button className="btn btn-outline" onClick={() => { setEditing(null); setEditForm(null); }}>Cancelar</button></div>
+          </div>
+        </Modal>
+      )}
+
+      {paying && (
+        <Modal onClose={() => setPaying(null)} label="Registrar seña">
+          <div className="modal-body"><h2>Registrar seña del evento #{paying.id}</h2><p className="hint">El documento funcional contempla efectivo y tarjeta. Ingresá el importe acordado para la seña.</p><div className="field"><label>Importe</label><input className="input" type="number" min="0.01" step="0.01" value={payForm.monto} onChange={(e) => setPayForm((f) => ({ ...f, monto: e.target.value }))} placeholder="Ej: 150000" /></div><div className="field"><label>Medio de pago</label><select className="input" value={payForm.metodo} onChange={(e) => setPayForm((f) => ({ ...f, metodo: e.target.value }))}><option value="EFECTIVO">Efectivo</option><option value="TARJETA">Tarjeta</option></select></div><div className="row"><button className="btn btn-primary" onClick={pay}>Registrar seña</button><button className="btn btn-outline" onClick={() => setPaying(null)}>Cancelar</button></div></div>
+        </Modal>
+      )}
+
+      {reporting && (
+        <Modal onClose={() => setReporting(null)} label="Reportar proveedor">
+          <div className="modal-body"><h2>Reportar proveedor del evento #{reporting.id}</h2><p className="hint">El reporte requiere una descripción y una foto de prueba.</p><div className="field"><label>Proveedor</label><select className="input" value={reportForm.proveedor} onChange={(e) => setReportForm((f) => ({ ...f, proveedor: e.target.value }))}>{reporting.providers.map((p) => <option key={p.cuit} value={p.cuit}>{p.name}</option>)}</select></div><div className="field"><label>Motivo</label><textarea className="input textarea" rows={4} value={reportForm.descripcion} onChange={(e) => setReportForm((f) => ({ ...f, descripcion: e.target.value }))} /></div><div className="field"><label>Foto de prueba</label><input type="file" accept="image/*" onChange={(e) => setReportForm((f) => ({ ...f, foto: e.target.files?.[0] || null }))} /></div><div className="row"><button className="btn btn-primary" onClick={submitReport}>Enviar reporte</button><button className="btn btn-outline" onClick={() => setReporting(null)}>Cancelar</button></div></div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* ============================ SUGERENCIAS ============================ */
+
+function SuggestionsPage() {
+  const [descripcion, setDescripcion] = useState("");
+  const [files, setFiles] = useState([]);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const selectFiles = (list) => {
+    const next = [];
+    for (const f of Array.from(list)) {
+      if (!f.type.startsWith("image/")) { setMsg(`${f.name} no es una imagen.`); continue; }
+      if (f.size > MAX_MB * 1024 * 1024) { setMsg(`${f.name} pesa más de ${MAX_MB} MB.`); continue; }
+      if (next.length < MAX_FOTOS) next.push(f);
+    }
+    setFiles(next);
+    if (!next.length && list.length) setMsg("No se seleccionaron imágenes válidas."); else setMsg("");
+  };
+
+  const send = async () => {
+    if (descripcion.trim().length < 10) { setMsg("Describí la idea con al menos 10 caracteres."); return; }
+    setBusy(true); setMsg("");
+    try {
+      await api.submitSuggestion({ descripcion, fotos: files });
+      setDescripcion(""); setFiles([]); setMsg("Tu sugerencia fue recibida exitosamente.");
+    } catch (x) { setMsg(x.message || "No pudimos enviar la sugerencia."); }
+    finally { setBusy(false); }
+  };
+
+  return <div className="wrap narrow"><h1 className="page-title">Tengo una idea</h1><p className="sec-sub">Contanos qué tipo de evento o servicio te gustaría que sumemos a Arkenas.</p><section className="fblock"><h2>Tu sugerencia</h2><textarea className="input textarea" rows={6} value={descripcion} onChange={(e) => setDescripcion(e.target.value)} placeholder="Ej: Me gustaría que agreguen una opción de evento inspirada en..." /><p className="hint">Podés adjuntar hasta {MAX_FOTOS} fotos de referencia.</p><input type="file" accept="image/*" multiple onChange={(e) => selectFiles(e.target.files)} />{files.length > 0 && <p className="muted small">{files.length} imagen(es) seleccionada(s).</p>}{msg && <p className={msg.includes("recibida") ? "ok-text" : "msg-err"} role="status">{msg}</p>}<div className="submit-bar"><button className="btn btn-primary" onClick={send} disabled={busy}>{busy ? "Enviando…" : "Enviar sugerencia"}</button></div></section></div>;
+}
+
+/* ============================ MI CUENTA ============================ */
+
+function AccountPage({ onDeleted }) {
+  const [account, setAccount] = useState(null);
+  const [permission, setPermission] = useState(null);
+  const [busy, setBusy] = useState(true);
+  const [msg, setMsg] = useState("");
+  const [confirming, setConfirming] = useState(false);
+
+  const load = async () => {
+    setBusy(true);
+    try {
+      const [a, p] = await Promise.all([api.getAccount(), api.canDeleteAccount()]);
+      setAccount(a); setPermission(p); setMsg("");
+    } catch (x) { setMsg(x.message || "No pudimos cargar tu cuenta."); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => { load(); }, []);
+
+  const remove = async () => {
+    try {
+      await api.deleteAccount();
+      onDeleted();
+    } catch (x) { setMsg(x.message || "No pudimos eliminar la cuenta."); setConfirming(false); }
+  };
+
+  if (busy && !account) return <div className="loading">Cargando tu cuenta…</div>;
+  return <div className="wrap narrow"><h1 className="page-title">Mi cuenta</h1><p className="sec-sub">Consultá tus datos y gestioná tu cuenta.</p>{msg && <p className="msg-err" role="alert">{msg}</p>}{account && <section className="fblock"><dl className="detail"><div><dt>Nombre</dt><dd>{account.nombre}</dd></div><div><dt>DNI/CUIT</dt><dd>{account.dni}</dd></div><div><dt>Correo</dt><dd>{account.correo}</dd></div><div><dt>Teléfono</dt><dd>{account.telefono || "—"}</dd></div><div><dt>Alta</dt><dd>{fmtDate(account.fechaAlta)}</dd></div><div><dt>Contraseña</dt><dd>••••••••</dd></div></dl><div className="danger-box"><h2>Eliminar cuenta</h2>{permission?.canDelete ? <p>Podés solicitar la eliminación de tu cuenta. Antes de completar la baja se te pedirá confirmación.</p> : <p>{permission?.reason}</p>}<button className="btn btn-outline" disabled={!permission?.canDelete} onClick={() => setConfirming(true)}>Eliminar cuenta de usuario</button></div></section>}{confirming && <Modal onClose={() => setConfirming(false)} label="Confirmar eliminación de cuenta"><div className="modal-body"><h2>¿Querés eliminar tu cuenta?</h2><p>Esta acción eliminará tu cuenta y los datos asociados gestionados por el sistema. No se puede deshacer.</p><div className="row"><button className="btn btn-primary" onClick={remove}>Sí, quiero eliminar mi cuenta</button><button className="btn btn-outline" onClick={() => setConfirming(false)}>No, quiero mantener mi cuenta</button></div></div></Modal>}</div>;
+}
+
 /* ============================ PROVEEDORES Y COMENTARIOS ============================ */
 
 function ProvidersPage({ data, user, onAddComment }) {
@@ -1574,7 +1858,8 @@ function ProvidersPage({ data, user, onAddComment }) {
 }
 
 function GeneralReviewForm({ user, providers, onPost }) {
-  const usedProviders = providers.filter((p) => user.contrataciones.includes(p.id));
+  const qualifyingIds = user.contratacionesCalificables || [];
+  const usedProviders = providers.filter((p) => qualifyingIds.includes(p.id));
   const [serviceRating, setServiceRating] = useState(0);
   const [providerRatings, setProviderRatings] = useState({});
   const [text, setText] = useState("");
@@ -1612,6 +1897,7 @@ function GeneralReviewForm({ user, providers, onPost }) {
         </div>
       )}
       <textarea className="input textarea" rows={3} value={text} onChange={(e) => { setText(e.target.value); setOk(false); }} placeholder="Contanos cómo fue tu experiencia con Arkenas" aria-label="Tu comentario" />
+      {usedProviders.length === 0 && <p className="hint">Las calificaciones de proveedores se habilitan después de que finalice un evento en el que hayan participado.</p>}
       {err && <p className="msg-err" role="alert">{err}</p>}
       {ok && <p className="ok-text" role="status">Comentario publicado.</p>}
       <button className="btn btn-primary btn-sm" onClick={send} disabled={busy} style={{ marginTop: ".8rem" }}>{busy ? "Publicando…" : "Publicar comentario"}</button>
@@ -1627,6 +1913,7 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
   const [works, setWorks] = useState(provider.works);
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
+  const [uploadMsg, setUploadMsg] = useState("");
   const fileRef = useRef(null);
   const worksRef = useRef([]);
   worksRef.current = works;
@@ -1634,21 +1921,41 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
   useEffect(() => () => worksRef.current.forEach((w) => w.blob && URL.revokeObjectURL(w.img)), []);
 
   const addPhotos = (files) => {
+    const msgs = [];
     const space = Math.max(0, MAX_FOTOS - works.length);
-    const list = Array.from(files).slice(0, space);
-    const next = [...works, ...list.map((f) => ({ title: f.name.replace(/\.[^.]+$/, ""), note: "Nuevo trabajo", img: URL.createObjectURL(f), blob: true }))];
-    setWorks(next);
+    const accepted = [];
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith("image/")) { msgs.push(`${f.name} no es una imagen.`); continue; }
+      if (f.size > MAX_MB * 1024 * 1024) { msgs.push(`${f.name} pesa más de ${MAX_MB} MB.`); continue; }
+      if (accepted.length >= space) { msgs.push(`Podés tener hasta ${MAX_FOTOS} fotos.`); break; }
+      accepted.push(f);
+    }
+    setWorks((current) => [...current, ...accepted.map((f) => ({ title: f.name.replace(/\.[^.]+$/, ""), note: "Nuevo trabajo", img: URL.createObjectURL(f), blob: true, file: f }))]);
     setOk(false);
+    if (msgs.length) setUploadMsg(msgs.join(" ")); else setUploadMsg("");
     if (fileRef.current) fileRef.current.value = "";
   };
-  const removeWork = (idx) => { setWorks((w) => w.filter((_, i) => i !== idx)); setOk(false); };
+  const removeWork = (idx) => {
+    setWorks((current) => { const removed = current[idx]; if (removed?.blob) URL.revokeObjectURL(removed.img); return current.filter((_, i) => i !== idx); });
+    setOk(false);
+  };
 
   const save = async () => {
     setBusy(true);
-    await api.updateProviderProfile(provider.id, { desc: desc.trim(), works });
-    onUpdate(provider.id, { desc: desc.trim(), works });
-    setBusy(false);
-    setOk(true);
+    try {
+      const response = await api.updateProviderProfile(provider.id, { desc: desc.trim(), works });
+      works.filter((w) => w.blob).forEach((w) => URL.revokeObjectURL(w.img));
+      const savedWorks = (response.works || works).map((w) => ({ ...w, blob: false, file: undefined }));
+      setWorks(savedWorks);
+      onUpdate(provider.id, { desc: desc.trim(), works: savedWorks });
+      setOk(true);
+      setUploadMsg("");
+    } catch (x) {
+      setUploadMsg(x.message || "No pudimos guardar los cambios del perfil.");
+      setOk(false);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -1670,12 +1977,14 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
           <strong>Agregar fotos</strong>
           <span className="muted small">Mostrale a los clientes tu mejor trabajo</span>
         </button>
+        {uploadMsg && <p className="msg-err" role="alert">{uploadMsg}</p>}
         {works.length > 0 && (
           <div className="thumbs">
             {works.map((w, idx) => (
               <div className="thumb" key={w.img + idx}>
-                <img src={w.img} alt={w.title} />
+                <img src={w.img} alt={w.title || `Trabajo ${idx + 1}`} />
                 <button onClick={() => removeWork(idx)} aria-label={`Quitar foto ${idx + 1}`}>×</button>
+                <input className="input thumb-meta" value={w.title || ""} onChange={(e) => setWorks((current) => current.map((item, k) => k === idx ? { ...item, title: e.target.value } : item))} placeholder="Título" />
               </div>
             ))}
           </div>
@@ -1939,6 +2248,12 @@ export default function App() {
               <ProvidersPage data={data} user={session.data} onAddComment={addComment} />
             ) : view === "catalog" ? (
               <CatalogPage data={data} goto={goto} />
+            ) : view === "events" ? (
+              <MyEventsPage data={data} />
+            ) : view === "suggestions" ? (
+              <SuggestionsPage />
+            ) : view === "account" ? (
+              <AccountPage onDeleted={logout} />
             ) : (
               <HelpPage goto={goto} />
             )}
@@ -2207,6 +2522,22 @@ const CSS = `
 .ark .detail dd{margin:0;font-weight:600;text-align:right}
 .ark .incl{margin:0;padding-left:1.2rem;display:grid;gap:.3rem}
 
+.ark .check-row{display:flex;gap:.6rem;align-items:flex-start;margin:1rem 0;color:var(--texto);font-size:.92rem}
+.ark .check-row input{margin-top:.25rem;accent-color:var(--uva)}
+.ark .event-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:1rem;margin-top:2rem}
+.ark .event-card{background:#fff;border:1px solid var(--linea);border-radius:20px;padding:1.25rem;box-shadow:0 5px 18px rgba(36,26,56,.05)}
+.ark .event-card-head{display:flex;justify-content:space-between;gap:.8rem;align-items:flex-start}
+.ark .event-card-head h2{font-size:1.45rem;margin-top:.5rem}
+.ark .pill{display:inline-block;padding:.22rem .55rem;border-radius:999px;background:var(--lila);color:var(--ciruela);font-size:.8rem}
+.ark .status{padding:.25rem .65rem;border-radius:999px;font-size:.76rem;font-weight:700;background:var(--lila);color:var(--ciruela)}
+.ark .status-cancelado{background:#f8e7eb;color:var(--error)}
+.ark .status-realizado{background:#e6f5ed;color:var(--ok)}
+.ark .event-services{border-top:1px solid var(--linea);margin-top:1rem;padding-top:1rem}
+.ark .event-services ul{margin:.45rem 0 0;padding-left:1.15rem;display:grid;gap:.25rem}
+.ark .hint.inline{display:inline-flex;align-items:center;padding:.45rem 0}
+.ark .danger-box{margin-top:2rem;padding:1rem;border:1px solid #e4b7c0;background:#fff7f8;border-radius:16px}
+.ark .danger-box h2{font-size:1.35rem;margin-bottom:.4rem;color:var(--error)}
+.ark .thumb-meta{position:absolute;left:6px;right:6px;bottom:6px;width:calc(100% - 12px)!important;margin:0;background:rgba(255,255,255,.92);padding:.3rem .45rem;font-size:.75rem}
 /* Responsive */
 @media (max-width:980px){
   .ark .hero.backdrop .hero-inner,.ark .hero.backdrop .hero-nav{display:none}

@@ -26,33 +26,21 @@ app.get("/health", async (_req, res) => {
   }
 });
 
-function proxyError(_err, _req, res) {
-  if (!res.headersSent) {
-    res.status(502).json({ error: { field: "general", message: "No se pudo conectar con el backend Python." } });
+const proxy = createProxyMiddleware({
+  target: pythonTarget,
+  changeOrigin: true,
+  xfwd: true,
+  on: {
+    error(err, _req, res) {
+      if (!res.headersSent) {
+        res.status(502).json({ error: { field: "general", message: "No se pudo conectar con el backend Python." } });
+      }
+    }
   }
-}
-
-// Express strips the mount prefix ("/api" or "/uploads") before invoking
-// a mounted middleware. Python, however, exposes those prefixes in its routes.
-// Rewrite the stripped path back to the exact FastAPI URL.
-const apiProxy = createProxyMiddleware({
-  target: pythonTarget,
-  changeOrigin: true,
-  xfwd: true,
-  pathRewrite: { "^/": "/api/" },
-  on: { error: proxyError }
 });
 
-const uploadsProxy = createProxyMiddleware({
-  target: pythonTarget,
-  changeOrigin: true,
-  xfwd: true,
-  pathRewrite: { "^/": "/uploads/" },
-  on: { error: proxyError }
-});
-
-app.use("/api", apiProxy);
-app.use("/uploads", uploadsProxy);
+app.use("/api", proxy);
+app.use("/uploads", proxy);
 
 app.use(express.static(dist));
 
@@ -67,7 +55,7 @@ app.get(/.*/, (req, res) => {
   res.sendFile(path.join(dist, "index.html"));
 });
 
-app.listen(port, () => {
-  console.log(`Arkenas Node gateway escuchando en http://localhost:${port}`);
+app.listen(port, "0.0.0.0", () => {
+  console.log(`Arkenas Node gateway escuchando en 0.0.0.0:${port}`);
   console.log(`Backend Python objetivo: ${pythonTarget}`);
 });

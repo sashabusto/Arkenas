@@ -93,6 +93,28 @@ def close_stale_chats(conn=None):
         raise
 
 
+def ensure_runtime_schema():
+    # Runtime-safe migration for deployments where schema.sql was executed before
+    # the deposit-payment feature was added. No existing data is altered.
+    with db_conn() as conn:
+        conn.cursor().execute(
+            """CREATE TABLE IF NOT EXISTS PagoSena (
+                IDPago INT NOT NULL AUTO_INCREMENT,
+                IDEvento INT NOT NULL,
+                Usuario BIGINT NOT NULL,
+                Monto DECIMAL(14,2) NOT NULL,
+                Metodo ENUM('EFECTIVO','TARJETA') NOT NULL,
+                Estado ENUM('CONFIRMADO','PENDIENTE') NOT NULL DEFAULT 'CONFIRMADO',
+                Fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (IDPago),
+                UNIQUE KEY uq_pago_evento_usuario (IDEvento, Usuario),
+                KEY idx_pago_evento (IDEvento, Usuario),
+                CONSTRAINT fk_pago_evento_usuario
+                    FOREIGN KEY (IDEvento, Usuario) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE
+            ) ENGINE=InnoDB"""
+        )
+
+
 async def stale_chat_loop():
     while True:
         try:
@@ -105,6 +127,12 @@ async def stale_chat_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        ensure_runtime_schema()
+    except Exception:
+        # Database connectivity is still reported by /health; keeping startup
+        # tolerant makes local development possible before the database is ready.
+        pass
     task = asyncio.create_task(stale_chat_loop())
     yield
     task.cancel()
@@ -151,6 +179,7 @@ class RegisterIn(BaseModel):
     correo: str = Field(min_length=5, max_length=90)
     password: str = Field(min_length=8, max_length=120)
     repetirPassword: str = Field(min_length=8, max_length=120)
+    mayorEdad: bool = False
 
 
 class LoginIn(BaseModel):
@@ -160,6 +189,8 @@ class LoginIn(BaseModel):
 
 @app.post("/api/auth/registro")
 def register(payload: RegisterIn):
+    if not payload.mayorEdad:
+        api_error("Debés confirmar que sos mayor de edad para crear la cuenta.", 422, "mayorEdad")
     if payload.password != payload.repetirPassword:
         api_error("Las contraseñas no coinciden.", 422, "repetirPassword")
     if "@" not in payload.correo:
@@ -199,6 +230,8 @@ def login(payload: LoginIn):
             api_error("La contraseña es incorrecta.", 401, "password")
         cur.execute("SELECT DISTINCT CUIT FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s", (user["DNIoCUIT"],))
         contrataciones = [str(r["CUIT"]) for r in cur.fetchall()]
+        cur.execute("SELECT DISTINCT ep.CUIT FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s AND e.Estado <> 'CANCELADO' AND e.FechaEvento < CURDATE()", (user["DNIoCUIT"],))
+        contrataciones_calificables = [str(r["CUIT"]) for r in cur.fetchall()]
     token = create_token(str(user["DNIoCUIT"]), "cliente")
     return {
         "token": token,
@@ -209,6 +242,7 @@ def login(payload: LoginIn):
         "dni": str(user["DNIoCUIT"]),
         "telefono": user["Telefono"] or "",
         "contrataciones": contrataciones,
+        "contratacionesCalificables": contrataciones_calificables,
         "role": "cliente",
     }
 
@@ -508,7 +542,7 @@ def my_events(identity=Depends(current_identity)):
     with db_conn() as conn:
         cur = conn.cursor()
         cur.execute(
-            "SELECT e.IDEvento,e.FechaEvento,e.FechaVisita,e.Direccion,e.CantInvitados,e.Tipo,e.Tema,e.Descripcion,e.Estado,e.UsaSalonArkenas,s.Nombre salon "
+            "SELECT e.IDEvento,e.FechaEvento,e.FechaVisita,e.Direccion,e.CantInvitados,e.Tipo,e.Tema,e.Descripcion,e.Estado,e.UsaSalonArkenas,e.IDSalon,s.Nombre salon "
             "FROM Evento e LEFT JOIN Salon s ON s.IDSalon=e.IDSalon WHERE e.DNIoCUIT=%s ORDER BY e.FechaEvento DESC",
             (user_id,),
         )
@@ -522,6 +556,13 @@ def my_events(identity=Depends(current_identity)):
                 {"cuit": r["CUIT"], "id": str(r["CUIT"]), "name": r["Nombre"], "category": r["Categoria"], "observaciones": r["Observaciones"]}
                 for r in cur.fetchall()
             ]
+            cur.execute("SELECT Monto,Metodo,Estado,Fecha FROM PagoSena WHERE IDEvento=%s AND Usuario=%s LIMIT 1", (e["IDEvento"], user_id))
+            payment = cur.fetchone()
+            days_until = (e["FechaEvento"] - date.today()).days
+            editable = e["Estado"] not in {"CANCELADO", "REALIZADO"} and e["FechaEvento"] >= date.today()
+            cancellable = editable and days_until >= 30
+            cur.execute("SELECT PrecioEstimado FROM CatalogoEvento c JOIN Evento ev ON ev.IDCatalogoBase=c.IDCatalogo WHERE ev.IDEvento=%s AND ev.DNIoCUIT=%s", (e["IDEvento"], user_id))
+            cat_price = cur.fetchone()
             events.append({
                 "id": e["IDEvento"],
                 "date": e["FechaEvento"].isoformat(),
@@ -533,10 +574,140 @@ def my_events(identity=Depends(current_identity)):
                 "description": e["Descripcion"],
                 "status": e["Estado"],
                 "usesArkenasSalon": bool(e["UsaSalonArkenas"]),
-                "salon": e["salon"],
+                "salon": ({"id": e["IDSalon"], "name": e["salon"]} if e["IDSalon"] else None),
                 "providers": providers,
+                "daysUntil": days_until,
+                "canEdit": editable,
+                "canCancel": cancellable,
+                "cancelReason": ("La cancelación requiere al menos 30 días de anticipación." if editable and not cancellable else None),
+                "catalogPrice": float(cat_price["PrecioEstimado"]) if cat_price else None,
+                "payment": ({"paid": True, "amount": float(payment["Monto"]), "method": payment["Metodo"], "status": payment["Estado"], "date": payment["Fecha"].isoformat()} if payment else {"paid": False}),
             })
         return events
+
+
+class EventUpdateIn(BaseModel):
+    fechaEvento: str = Field(..., min_length=10, max_length=10)
+    usaSalonArkenas: bool = False
+    salonId: int | None = None
+    direccionEvento: str | None = None
+    fechaVisitaSalon: str | None = None
+    servicios: list[dict] = Field(default_factory=list)
+
+
+@app.put("/api/mis-eventos/{event_id}")
+def update_event(event_id: int, payload: EventUpdateIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    event_date = parse_date(payload.fechaEvento, "fechaEvento")
+    if event_date <= date.today():
+        api_error("La fecha del evento debe ser futura.", 422, "fechaEvento")
+
+    visit_date = None
+    address = None
+    salon_id = None
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event:
+            api_error("Evento no encontrado.", 404)
+        if event["Estado"] in {"CANCELADO", "REALIZADO"}:
+            api_error("Este evento ya no se puede modificar.", 409)
+
+        if payload.usaSalonArkenas:
+            if not payload.salonId:
+                api_error("Elegí un salón disponible de Arkenas.", 422, "salonId")
+            cur.execute("SELECT * FROM Salon WHERE IDSalon=%s AND Activo=1", (payload.salonId,))
+            salon = cur.fetchone()
+            if not salon:
+                api_error("El salón seleccionado no existe.", 422, "salonId")
+            if event["CantInvitados"] and salon["Capacidad"] < event["CantInvitados"]:
+                api_error("El salón seleccionado no tiene capacidad suficiente.", 422, "salonId")
+            cur.execute("SELECT 1 FROM Evento WHERE IDSalon=%s AND FechaEvento=%s AND Estado <> 'CANCELADO' AND IDEvento<>%s", (payload.salonId, event_date, event_id))
+            if cur.fetchone():
+                api_error("Ese salón ya no está disponible para la fecha elegida.", 409, "salonId")
+            address = salon["Direccion"]
+            salon_id = salon["IDSalon"]
+        else:
+            address = (payload.direccionEvento or "").strip()
+            if not address:
+                api_error("Ingresá la dirección donde se realizará el evento.", 422, "direccionEvento")
+            if not payload.fechaVisitaSalon:
+                api_error("Elegí una fecha previa para la reunión en la locación.", 422, "fechaVisitaSalon")
+            visit_date = parse_date(payload.fechaVisitaSalon, "fechaVisitaSalon")
+            if not date.today() < visit_date < event_date:
+                api_error("La fecha de la reunión debe ser futura y anterior al evento.", 422, "fechaVisitaSalon")
+
+        cur.execute("SELECT 1 FROM Evento WHERE DNIoCUIT=%s AND FechaEvento=%s AND Estado <> 'CANCELADO' AND IDEvento<>%s", (user_id, event_date, event_id))
+        if cur.fetchone():
+            api_error("Ya tenés otro evento para esa fecha.", 409, "fechaEvento")
+
+        provider_ids = []
+        for item in payload.servicios:
+            pid = str(item.get("proveedorId", "")).strip()
+            if not pid.isdigit():
+                api_error("Hay un proveedor seleccionado que no es válido.", 422, "servicios")
+            provider_ids.append(int(pid))
+        if len(provider_ids) != len(set(provider_ids)):
+            api_error("No podés seleccionar el mismo proveedor dos veces.", 422, "servicios")
+        if provider_ids:
+            placeholders = ",".join(["%s"] * len(provider_ids))
+            cur.execute(f"SELECT CUIT FROM Proveedor WHERE Activo=1 AND CUIT IN ({placeholders})", provider_ids)
+            existing = {int(r["CUIT"]) for r in cur.fetchall()}
+            if existing != set(provider_ids):
+                api_error("Hay un proveedor seleccionado que no está disponible.", 422, "servicios")
+
+        cur.execute("UPDATE Evento SET FechaEvento=%s,FechaVisita=%s,Direccion=%s,UsaSalonArkenas=%s,IDSalon=%s WHERE IDEvento=%s AND DNIoCUIT=%s", (event_date, visit_date, address, int(payload.usaSalonArkenas), salon_id, event_id, user_id))
+        cur.execute("DELETE FROM Evento_Proveedor WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        for item in payload.servicios:
+            cur.execute("INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)", (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])))
+    return {"ok": True, "id": event_id}
+
+
+@app.post("/api/mis-eventos/{event_id}/cancelar")
+def cancel_event(event_id: int, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT FechaEvento,Estado FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event:
+            api_error("Evento no encontrado.", 404)
+        if event["Estado"] == "CANCELADO":
+            api_error("El evento ya está cancelado.", 409)
+        days_until = (event["FechaEvento"] - date.today()).days
+        if days_until < 30:
+            api_error("Solo podés cancelar un evento con al menos un mes de anticipación.", 409)
+        cur.execute("UPDATE Evento SET Estado='CANCELADO' WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+    return {"ok": True, "id": event_id}
+
+
+class DepositIn(BaseModel):
+    monto: float = Field(gt=0, le=999999999)
+    metodo: str
+
+
+@app.post("/api/mis-eventos/{event_id}/sena")
+def pay_deposit(event_id: int, payload: DepositIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    metodo = payload.metodo.strip().upper()
+    if metodo not in {"EFECTIVO", "TARJETA"}:
+        api_error("Elegí un medio de pago válido: efectivo o tarjeta.", 422, "metodo")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT IDEvento,FechaEvento,Estado FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event:
+            api_error("Evento no encontrado.", 404)
+        if event["Estado"] == "CANCELADO":
+            api_error("No podés pagar la seña de un evento cancelado.", 409)
+        cur.execute("SELECT IDPago FROM PagoSena WHERE IDEvento=%s AND Usuario=%s", (event_id, user_id))
+        if cur.fetchone():
+            api_error("La seña de este evento ya fue registrada.", 409)
+        cur.execute("INSERT INTO PagoSena (IDEvento,Usuario,Monto,Metodo,Estado) VALUES (%s,%s,%s,%s,'CONFIRMADO')", (event_id, user_id, payload.monto, metodo))
+        pago_id = cur.lastrowid
+    return {"ok": True, "id": pago_id, "metodo": metodo, "monto": payload.monto}
+
 
 
 # ---------------------------------------------------------------------------
@@ -570,11 +741,11 @@ def post_comment(payload: CommentIn, identity=Depends(current_identity)):
             except ValueError:
                 api_error("Hay una puntuación asociada a un proveedor inválido.", 422, "providerRatings")
             cur.execute(
-                "SELECT 1 FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s AND ep.CUIT=%s LIMIT 1",
+                "SELECT 1 FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s AND ep.CUIT=%s AND e.Estado <> 'CANCELADO' AND e.FechaEvento < CURDATE() LIMIT 1",
                 (user_id, cuit),
             )
             if not cur.fetchone():
-                api_error("Solo podés calificar proveedores que hayas contratado.", 403, "providerRatings")
+                api_error("Solo podés calificar proveedores que hayan participado en un evento ya finalizado.", 403, "providerRatings")
             validated.append((cuit, float(rating)))
         cur.execute("INSERT INTO Comentarios (Descripcion,Puntuacion,Usuario) VALUES (%s,%s,%s)", (payload.text.strip(), payload.serviceRating, user_id))
         comment_id = cur.lastrowid
@@ -756,6 +927,10 @@ async def report_provider(
         api_error("El reporte necesita una descripción.", 422, "descripcion")
     with db_conn() as conn:
         cur = conn.cursor()
+        cur.execute("SELECT e.FechaEvento,e.Estado FROM Evento e WHERE e.IDEvento=%s AND e.DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event or event["Estado"] == "CANCELADO" or event["FechaEvento"] >= date.today():
+            api_error("Solo podés reportar proveedores después de realizado el evento.", 403)
         cur.execute("SELECT 1 FROM Evento_Proveedor WHERE IDEvento=%s AND DNIoCUIT=%s AND CUIT=%s", (event_id, user_id, cuit))
         if not cur.fetchone():
             api_error("Solo podés reportar proveedores que participaron de tu evento.", 403)
@@ -817,7 +992,7 @@ async def update_provider(
         cur.execute("DELETE FROM FotosProveedor WHERE CUIT=%s", (cuit,))
         for item in metadata:
             img = str(item.get("img") or "")
-            if not img.startswith("/uploads/"):
+            if not (img.startswith("/uploads/") or img.startswith("/Imagenes/")):
                 continue
             cur.execute(
                 "INSERT INTO FotosProveedor (Foto,CUIT,Titulo,Nota) VALUES (%s,%s,%s,%s)",
@@ -829,7 +1004,12 @@ async def update_provider(
                 "INSERT INTO FotosProveedor (Foto,CUIT,Titulo,Nota) VALUES (%s,%s,%s,%s)",
                 (path, cuit, Path(upload.filename or "Trabajo").stem[:90], "Nuevo trabajo"),
             )
-    return {"ok": True}
+        cur.execute("SELECT ID,Foto,Titulo,Nota FROM FotosProveedor WHERE CUIT=%s ORDER BY ID", (cuit,))
+        saved_works = [
+            {"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]}
+            for r in cur.fetchall()
+        ]
+    return {"ok": True, "works": saved_works}
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,31 @@
+[1mdiff --git a/frontend/src/App.jsx b/frontend/src/App.jsx[m
+[1mindex fd158af..82a3325 100644[m
+[1m--- a/frontend/src/App.jsx[m
+[1m+++ b/frontend/src/App.jsx[m
+[36m@@ -1822,8 +1822,17 @@[m [mfunction CatalogPage({ data, goto }) {[m
+ [m
+       {open && ([m
+         <Modal onClose={() => setOpen(null)} label={`Detalle de ${open.name}`}>[m
+[31m-          <div className="cat-vis tall" style={{ background: typeOf(open.type).grad }}>[m
+[31m-            <span className="cat-art"><Art kind={typeOf(open.type).art} /></span>[m
+[32m+[m[32m          <div[m
+[32m+[m[32m            className="cat-vis tall"[m
+[32m+[m[32m            style={{[m
+[32m+[m[32m              background: typeOf(open.type).grad,[m
+[32m+[m[32m              backgroundImage: open.img[m
+[32m+[m[32m                ? `linear-gradient(rgba(0,0,0,.20), rgba(0,0,0,.20)), url("${open.img}")`[m
+[32m+[m[32m                : typeOf(open.type).grad,[m
+[32m+[m[32m              backgroundSize: "cover",[m
+[32m+[m[32m              backgroundPosition: "center",[m
+[32m+[m[32m            }}[m
+[32m+[m[32m          >[m
+             <span className="cat-badge">{typeOf(open.type).name}</span>[m
+           </div>[m
+           <div className="modal-body">[m
+[36m@@ -2229,4 +2238,4 @@[m [mconst CSS = `[m
+   .ark .slide.on .slide-bg,.ark .hero-text{animation:none}[m
+   .ark .tile-art{transition:none}[m
+ }[m
+[31m-`;[m
+[32m+[m[32m`;[m
+\ No newline at end of file[m
