@@ -517,22 +517,26 @@ async def submit_request(
         if cur.fetchone():
             api_error("Ya tenés una solicitud para esa fecha.", 409, "fecha")
         descripcion = (tematica or "").strip() or "Solicitud de evento generada desde Arkenas."
-        cur.execute(
-            "INSERT INTO Evento (Direccion,FechaRevision,FechaEvento,FechaVisita,CantInvitados,Tipo,Tema,Descripcion,DNIoCUIT,UsaSalonArkenas,IDSalon,FotografiaSolicitada,IDCatalogoBase) "
-            "VALUES (%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (address, event_date, visit_date, qty, tipoEvento, (tematica or "").strip(), descripcion, user_id, int(usaSalonArkenas), salon["IDSalon"] if salon else None, int(quiereFotografia), base_id),
-        )
-        event_id = cur.lastrowid
-        for item in service_items:
+        try:
             cur.execute(
-                "INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)",
-                (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])),
+                "INSERT INTO Evento (Direccion,FechaRevision,FechaEvento,FechaVisita,CantInvitados,Tipo,Tema,Descripcion,DNIoCUIT,UsaSalonArkenas,IDSalon,FotografiaSolicitada,IDCatalogoBase) "
+                "VALUES (%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (address, event_date, visit_date, qty, tipoEvento, (tematica or "").strip(), descripcion, user_id, int(usaSalonArkenas), salon["IDSalon"] if salon else None, int(quiereFotografia), base_id),
             )
-        if fotosReferencia:
-            folder = f"events/{event_id}_{user_id}"
-            for idx, upload in enumerate(fotosReferencia, 1):
-                path = save_upload(upload, folder, f"ref_{idx}")
-                cur.execute("INSERT INTO FotosEvento (Foto,IDEvento,Usuario) VALUES (%s,%s,%s)", (path, event_id, user_id))
+            event_id = cur.lastrowid
+            for item in service_items:
+                cur.execute(
+                    "INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)",
+                    (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])),
+                )
+            if fotosReferencia:
+                folder = f"events/{event_id}_{user_id}"
+                for idx, upload in enumerate(fotosReferencia, 1):
+                    path = save_upload(upload, folder, f"ref_{idx}")
+                    cur.execute("INSERT INTO FotosEvento (Foto,IDEvento,Usuario) VALUES (%s,%s,%s)", (path, event_id, user_id))
+        except Exception as e:
+            print("ERROR AL INSERTAR EVENTO: ", repr(e))
+            raise
     return {"id": event_id, "ok": True}
 
 
