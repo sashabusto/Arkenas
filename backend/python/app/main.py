@@ -1,0 +1,1247 @@
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from pathlib import Path
+import asyncio
+import json
+import os
+import secrets
+import uuid
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import UPLOAD_DIR, MAX_EVENT_PHOTOS, MAX_PROVIDER_PHOTOS, MAX_UPLOAD_MB
+from .db import db_conn
+from .email_service import send_management_email
+from .security import create_token, current_identity, hash_password, require_role, verify_password
+
+
+ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg"}
+
+
+def api_error(message: str, status: int = 400, field: str = "general"):
+    raise HTTPException(status_code=status, detail={"field": field, "message": message})
+
+
+def month_label(d: datetime | date) -> str:
+    months = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    return f"{months[d.month - 1]} de {d.year}"
+
+
+def save_upload(upload: UploadFile, folder: str, prefix: str) -> str:
+    ext = Path(upload.filename or "").suffix.lower()
+    content_type = (upload.content_type or "").lower()
+    if not content_type.startswith("image/") and ext not in ALLOWED_IMAGE_EXT:
+        api_error(f"{upload.filename or 'El archivo'} no es una imagen.", 422)
+    if ext and ext not in ALLOWED_IMAGE_EXT:
+        api_error("El formato de imagen no está permitido.", 422)
+    target_dir = UPLOAD_DIR / folder
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"{prefix}_{uuid.uuid4().hex}{ext or '.jpg'}"
+    target = target_dir / safe_name
+    data = upload.file.read()
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        api_error(f"La imagen supera el máximo de {MAX_UPLOAD_MB} MB.", 422)
+    target.write_bytes(data)
+    return f"/uploads/{folder}/{safe_name}"
+
+
+def parse_date(value: str, field: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        api_error("La fecha no es válida.", 422, field)
+
+
+def get_client(identity):
+    if identity.get("role") != "cliente":
+        api_error("Esta operación requiere una cuenta de cliente.", 403)
+    return int(identity["sub"])
+
+
+def get_provider(identity):
+    if identity.get("role") != "proveedor":
+        api_error("Esta operación requiere una cuenta de proveedor.", 403)
+    return int(identity["sub"])
+
+
+def get_admin(identity):
+    if identity.get("role") != "admin":
+        api_error("Esta operación requiere una cuenta de administrador.", 403)
+    return int(identity["sub"])
+
+
+def close_stale_chats(conn=None):
+    own = conn is None
+    if own:
+        ctx = db_conn()
+        conn = ctx.__enter__()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE ChatSoporte SET Estado='CERRADO', FechaCierre=NOW() "
+            "WHERE Estado='ACTIVO' AND UltimaActividad < DATE_SUB(NOW(), INTERVAL 10 MINUTE)"
+        )
+        if own:
+            ctx.__exit__(None, None, None)
+    except Exception as exc:
+        if own:
+            ctx.__exit__(type(exc), exc, exc.__traceback__)
+        raise
+
+
+def ensure_runtime_schema():
+    # Runtime-safe migration for deployments where schema.sql was executed before
+    # the deposit-payment feature was added. No existing data is altered.
+    with db_conn() as conn:
+        conn.cursor().execute(
+            """CREATE TABLE IF NOT EXISTS PagoSena (
+                IDPago INT NOT NULL AUTO_INCREMENT,
+                IDEvento INT NOT NULL,
+                Usuario BIGINT NOT NULL,
+                Monto DECIMAL(14,2) NOT NULL,
+                Metodo ENUM('EFECTIVO','TARJETA') NOT NULL,
+                Estado ENUM('CONFIRMADO','PENDIENTE') NOT NULL DEFAULT 'CONFIRMADO',
+                Fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (IDPago),
+                UNIQUE KEY uq_pago_evento_usuario (IDEvento, Usuario),
+                KEY idx_pago_evento (IDEvento, Usuario),
+                CONSTRAINT fk_pago_evento_usuario
+                    FOREIGN KEY (IDEvento, Usuario) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE
+            ) ENGINE=InnoDB"""
+        )
+
+
+async def stale_chat_loop():
+    while True:
+        try:
+            with db_conn() as conn:
+                close_stale_chats(conn)
+        except Exception:
+            pass
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        ensure_runtime_schema()
+    except Exception:
+        # Database connectivity is still reported by /health; keeping startup
+        # tolerant makes local development possible before the database is ready.
+        pass
+    task = asyncio.create_task(stale_chat_loop())
+    yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+app = FastAPI(title="Arkenas API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3001", "http://127.0.0.1:3001"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
+
+
+@app.get("/health")
+def health():
+    try:
+        with db_conn() as conn:
+            conn.cursor().execute("SELECT 1")
+        return {"ok": True, "service": "arkenas-api", "database": "ok"}
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={"ok": False, "service": "arkenas-api", "error": str(exc)})
+
+
+# ---------------------------------------------------------------------------
+# AUTH
+# ---------------------------------------------------------------------------
+
+class RegisterIn(BaseModel):
+    nombre: str = Field(min_length=3, max_length=45)
+    telefono: str = Field(min_length=8, max_length=30)
+    dni: str = Field(min_length=7, max_length=11)
+    correo: str = Field(min_length=5, max_length=90)
+    password: str = Field(min_length=8, max_length=120)
+    repetirPassword: str = Field(min_length=8, max_length=120)
+    mayorEdad: bool = False
+
+
+class LoginIn(BaseModel):
+    identificador: str
+    password: str
+
+
+@app.post("/api/auth/registro")
+def register(payload: RegisterIn):
+    if not payload.mayorEdad:
+        api_error("Debés confirmar que sos mayor de edad para crear la cuenta.", 422, "mayorEdad")
+    if payload.password != payload.repetirPassword:
+        api_error("Las contraseñas no coinciden.", 422, "repetirPassword")
+    if "@" not in payload.correo:
+        api_error("Ingresá un correo electrónico válido.", 422, "correo")
+    try:
+        dni = int(payload.dni)
+    except ValueError:
+        api_error("La identificación debe contener solo números.", 422, "dni")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM Usuario WHERE DNIoCUIT=%s", (dni,))
+        if cur.fetchone():
+            api_error("Ya existe una cuenta con esa identificación.", 409, "dni")
+        cur.execute("SELECT 1 FROM Usuario WHERE LOWER(Correo)=LOWER(%s)", (payload.correo.strip(),))
+        if cur.fetchone():
+            api_error("Ese correo ya está en uso. Probá con otro.", 409, "correo")
+        cur.execute(
+            "INSERT INTO Usuario (DNIoCUIT, Correo, Contrasena, Nombre, Telefono) VALUES (%s,%s,%s,%s,%s)",
+            (dni, payload.correo.strip(), hash_password(payload.password), payload.nombre.strip(), payload.telefono.strip()),
+        )
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginIn):
+    ident = payload.identificador.strip()
+    with db_conn() as conn:
+        cur = conn.cursor()
+        if ident.isdigit():
+            cur.execute("SELECT * FROM Usuario WHERE DNIoCUIT=%s AND Activo=1", (int(ident),))
+        else:
+            cur.execute("SELECT * FROM Usuario WHERE LOWER(Correo)=LOWER(%s) AND Activo=1", (ident,))
+        user = cur.fetchone()
+        if not user:
+            api_error("No encontramos una cuenta asociada a ese correo o DNI/CUIT.", 404, "usuario")
+        if not verify_password(payload.password, user["Contrasena"]):
+            api_error("La contraseña es incorrecta.", 401, "password")
+        cur.execute("SELECT DISTINCT CUIT FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s", (user["DNIoCUIT"],))
+        contrataciones = [str(r["CUIT"]) for r in cur.fetchall()]
+        cur.execute("SELECT DISTINCT ep.CUIT FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s AND e.Estado <> 'CANCELADO' AND e.FechaEvento < CURDATE()", (user["DNIoCUIT"],))
+        contrataciones_calificables = [str(r["CUIT"]) for r in cur.fetchall()]
+    token = create_token(str(user["DNIoCUIT"]), "cliente")
+    return {
+        "token": token,
+        "id": user["DNIoCUIT"],
+        "nombre": user["Nombre"],
+        "usuario": user["Correo"],
+        "correo": user["Correo"],
+        "dni": str(user["DNIoCUIT"]),
+        "telefono": user["Telefono"] or "",
+        "contrataciones": contrataciones,
+        "contratacionesCalificables": contrataciones_calificables,
+        "role": "cliente",
+    }
+
+
+class ProviderLoginIn(BaseModel):
+    usuario: str
+    password: str
+
+
+@app.post("/api/proveedores/login")
+def provider_login(payload: ProviderLoginIn):
+    ident = payload.usuario.strip()
+    with db_conn() as conn:
+        cur = conn.cursor()
+        if ident.isdigit():
+            cur.execute("SELECT * FROM Proveedor WHERE CUIT=%s AND Activo=1", (int(ident),))
+        else:
+            cur.execute(
+                "SELECT * FROM Proveedor WHERE Activo=1 AND (LOWER(UsuarioLogin)=LOWER(%s) OR LOWER(Correo)=LOWER(%s))",
+                (ident, ident),
+            )
+        provider = cur.fetchone()
+        if not provider:
+            api_error("No encontramos esa cuenta de proveedor.", 404, "usuario")
+        if not provider["Contrasena"] or not verify_password(payload.password, provider["Contrasena"]):
+            api_error("La contraseña es incorrecta.", 401, "password")
+    token = create_token(str(provider["CUIT"]), "proveedor")
+    return {
+        "token": token,
+        "cuit": provider["CUIT"],
+        "providerId": str(provider["CUIT"]),
+        "name": provider["Nombre"],
+        "role": "proveedor",
+    }
+
+
+class AdminLoginIn(BaseModel):
+    usuario: str
+    password: str
+
+
+@app.post("/api/admin/login")
+def admin_login(payload: AdminLoginIn):
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM Administrador WHERE LOWER(Correo)=LOWER(%s) AND Activo=1", (payload.usuario.strip(),))
+        admin = cur.fetchone()
+        if not admin or not verify_password(payload.password, admin["Contrasena"]):
+            api_error("Credenciales de administrador incorrectas.", 401)
+    token = create_token(str(admin["IDAdministrador"]), "admin")
+    return {"token": token, "id": admin["IDAdministrador"], "nombre": admin["Nombre"], "correo": admin["Correo"], "role": "admin"}
+
+
+# ---------------------------------------------------------------------------
+# PUBLIC DATA USED BY THE EXISTING FRONT
+# ---------------------------------------------------------------------------
+
+@app.get("/api/tipos-evento")
+def get_event_types():
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Codigo, Nombre, Tagline, Art, Grad, Imagen FROM TipoEvento WHERE Activo=1 ORDER BY Orden, Nombre")
+        return [
+            {"id": r["Codigo"], "name": r["Nombre"], "tagline": r["Tagline"], "art": r["Art"], "grad": r["Grad"], "img": r["Imagen"]}
+            for r in cur.fetchall()
+        ]
+
+
+@app.get("/api/proveedores")
+def get_providers():
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT CUIT, Nombre, Categoria, DescProducto, Tint, ObsHint FROM Proveedor WHERE Activo=1 ORDER BY Nombre")
+        providers = cur.fetchall()
+        out = []
+        for p in providers:
+            cur.execute("SELECT ID, Foto, Titulo, Nota FROM FotosProveedor WHERE CUIT=%s ORDER BY ID", (p["CUIT"],))
+            works = [
+                {"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]}
+                for r in cur.fetchall()
+            ]
+            out.append({
+                "id": str(p["CUIT"]),
+                "cuit": p["CUIT"],
+                "name": p["Nombre"],
+                "category": p["Categoria"],
+                "desc": p["DescProducto"],
+                "tint": p["Tint"] or "#3A2266",
+                "obsHint": p["ObsHint"] or "Indicá tus preferencias.",
+                "works": works,
+            })
+        return out
+
+
+@app.get("/api/catalogo")
+def get_catalog():
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT c.IDCatalogo,c.Nombre,c.Tipo,c.Tematica,c.CantInvitados,c.PrecioEstimado,c.Descripcion,c.Imagen "
+            "FROM CatalogoEvento c WHERE c.Activo=1 ORDER BY c.Orden,c.IDCatalogo"
+        )
+        rows = cur.fetchall()
+        result = []
+        for r in rows:
+            cur.execute("SELECT CUIT FROM CatalogoEventoProveedor WHERE IDCatalogo=%s ORDER BY CUIT", (r["IDCatalogo"],))
+            result.append({
+                "id": str(r["IDCatalogo"]),
+                "name": r["Nombre"],
+                "type": r["Tipo"],
+                "theme": r["Tematica"],
+                "img": r["Imagen"],
+                "guests": r["CantInvitados"],
+                "price": float(r["PrecioEstimado"]),
+                "services": [str(x["CUIT"]) for x in cur.fetchall()],
+                "desc": r["Descripcion"] or "",
+            })
+        return result
+
+
+@app.get("/api/fechas-no-disponibles")
+def unavailable_dates():
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT DISTINCT FechaEvento FROM Evento WHERE Estado <> 'CANCELADO' AND FechaEvento >= CURDATE() ORDER BY FechaEvento")
+        return [r["FechaEvento"].isoformat() for r in cur.fetchall()]
+
+
+@app.get("/api/salones")
+def get_salons(fecha: str, cantidad: int = 1):
+    event_date = parse_date(fecha, "fecha")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT s.IDSalon,s.Nombre,s.Direccion,s.Capacidad,s.Descripcion FROM Salon s "
+            "WHERE s.Activo=1 AND s.Capacidad >= %s AND NOT EXISTS ("
+            "SELECT 1 FROM Evento e WHERE e.IDSalon=s.IDSalon AND e.Estado <> 'CANCELADO' AND e.FechaEvento=%s"
+            ") ORDER BY s.Capacidad,s.Nombre",
+            (max(1, cantidad), event_date),
+        )
+        return [
+            {"id": r["IDSalon"], "name": r["Nombre"], "address": r["Direccion"], "capacity": r["Capacidad"], "desc": r["Descripcion"] or ""}
+            for r in cur.fetchall()
+        ]
+
+
+@app.get("/api/comentarios")
+def get_comments():
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT c.IDComentario,c.Usuario,c.Descripcion,c.Puntuacion,c.Fecha,u.Nombre "
+            "FROM Comentarios c JOIN Usuario u ON u.DNIoCUIT=c.Usuario ORDER BY c.Fecha DESC"
+        )
+        comments = cur.fetchall()
+        result = []
+        for c in comments:
+            cur.execute("SELECT CUIT,Puntuacion FROM ComentarioProveedor WHERE IDComentario=%s AND Usuario=%s", (c["IDComentario"], c["Usuario"]))
+            ratings = {str(r["CUIT"]): float(r["Puntuacion"]) for r in cur.fetchall()}
+            result.append({
+                "id": c["IDComentario"],
+                "user": c["Nombre"],
+                "serviceRating": float(c["Puntuacion"]),
+                "providerRatings": ratings,
+                "text": c["Descripcion"],
+                "date": month_label(c["Fecha"]),
+            })
+        return result
+
+
+# ---------------------------------------------------------------------------
+# EVENTS / REQUESTS
+# ---------------------------------------------------------------------------
+
+@app.post("/api/solicitudes")
+async def submit_request(
+    tipoEvento: str = Form(...),
+    cantidadPersonas: str | None = Form(None),
+    tematica: str = Form(""),
+    servicios: str = Form("[]"),
+    quiereFotografia: bool = Form(False),
+    fechaEvento: str = Form(...),
+    usaSalonArkenas: bool = Form(False),
+    fechaVisitaSalon: str | None = Form(None),
+    direccionEvento: str | None = Form(None),
+    salonId: str | None = Form(None),
+    catalogoBaseId: str | None = Form(None),
+    fotosReferencia: list[UploadFile] | None = File(None),
+    identity=Depends(current_identity),
+):
+    user_id = get_client(identity)
+    event_date = parse_date(fechaEvento, "fecha")
+    if event_date <= date.today():
+        api_error("La fecha del evento debe ser futura.", 422, "fecha")
+    try:
+        qty = None if cantidadPersonas in (None, "", "null") else int(cantidadPersonas)
+    except ValueError:
+        api_error("La cantidad de personas no es válida.", 422, "cantidadPersonas")
+    if qty is not None and qty < 1:
+        api_error("La cantidad de personas debe ser mayor a cero.", 422, "cantidadPersonas")
+    if not tipoEvento:
+        api_error("Elegí el tipo de evento.", 422, "tipo")
+    if fotosReferencia and len(fotosReferencia) > MAX_EVENT_PHOTOS:
+        api_error(f"Podés adjuntar hasta {MAX_EVENT_PHOTOS} fotos.", 422, "fotosReferencia")
+    try:
+        service_items = json.loads(servicios or "[]")
+    except json.JSONDecodeError:
+        api_error("La selección de servicios no es válida.", 422, "servicios")
+    if not isinstance(service_items, list):
+        api_error("La selección de servicios no es válida.", 422, "servicios")
+
+    if usaSalonArkenas:
+        if not salonId:
+            api_error("Elegí un salón disponible de Arkenas.", 422, "salonId")
+        with db_conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM Salon WHERE IDSalon=%s AND Activo=1", (int(salonId),))
+            salon = cur.fetchone()
+            if not salon:
+                api_error("El salón seleccionado no existe.", 422, "salonId")
+            if qty and salon["Capacidad"] < qty:
+                api_error("El salón seleccionado no tiene capacidad suficiente.", 422, "salonId")
+            cur.execute("SELECT 1 FROM Evento WHERE IDSalon=%s AND FechaEvento=%s AND Estado <> 'CANCELADO'", (salon["IDSalon"], event_date))
+            if cur.fetchone():
+                api_error("Ese salón ya no está disponible para la fecha elegida.", 409, "salonId")
+            address = salon["Direccion"]
+            visit_date = None
+    else:
+        if not (direccionEvento or "").strip():
+            api_error("Ingresá la dirección donde se realizará el evento.", 422, "direccionEvento")
+        if not fechaVisitaSalon:
+            api_error("Elegí una fecha previa para la reunión en la locación.", 422, "fechaVisitaSalon")
+        visit_date = parse_date(fechaVisitaSalon, "fechaVisitaSalon")
+        if not date.today() < visit_date < event_date:
+            api_error("La fecha de la reunión debe ser futura y anterior al evento.", 422, "fechaVisitaSalon")
+        address = direccionEvento.strip()
+        salon = None
+
+    if fechaVisitaSalon and not usaSalonArkenas:
+        visit_date = parse_date(fechaVisitaSalon, "fechaVisitaSalon")
+    if catalogoBaseId:
+        try:
+            base_id = int(catalogoBaseId)
+        except ValueError:
+            api_error("El paquete de catálogo no es válido.", 422, "catalogoBaseId")
+    else:
+        base_id = None
+
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM TipoEvento WHERE Codigo=%s AND Activo=1", (tipoEvento,))
+        if not cur.fetchone():
+            api_error("El tipo de evento no existe.", 422, "tipo")
+        if base_id:
+            cur.execute("SELECT 1 FROM CatalogoEvento WHERE IDCatalogo=%s AND Activo=1", (base_id,))
+            if not cur.fetchone():
+                api_error("El paquete del catálogo no existe.", 422, "catalogoBaseId")
+        provider_ids = []
+        for item in service_items:
+            pid = str(item.get("proveedorId", "")).strip()
+            if not pid.isdigit():
+                api_error("Hay un proveedor seleccionado que no es válido.", 422, "servicios")
+            provider_ids.append(int(pid))
+        if provider_ids:
+            placeholders = ",".join(["%s"] * len(provider_ids))
+            cur.execute(f"SELECT CUIT FROM Proveedor WHERE Activo=1 AND CUIT IN ({placeholders})", provider_ids)
+            existing = {int(r["CUIT"]) for r in cur.fetchall()}
+            if set(provider_ids) != existing:
+                api_error("Hay un proveedor seleccionado que no está disponible.", 422, "servicios")
+        # Prevent two events by the same client on the same date.
+        cur.execute("SELECT 1 FROM Evento WHERE DNIoCUIT=%s AND FechaEvento=%s AND Estado <> 'CANCELADO'", (user_id, event_date))
+        if cur.fetchone():
+            api_error("Ya tenés una solicitud para esa fecha.", 409, "fecha")
+        descripcion = (tematica or "").strip() or "Solicitud de evento generada desde Arkenas."
+        cur.execute(
+            "INSERT INTO Evento (Direccion,FechaRevision,FechaEvento,FechaVisita,CantInvitados,Tipo,Tema,Descripcion,DNIoCUIT,UsaSalonArkenas,IDSalon,FotografiaSolicitada,IDCatalogoBase) "
+            "VALUES (%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (address, event_date, visit_date, qty, tipoEvento, (tematica or "").strip(), descripcion, user_id, int(usaSalonArkenas), salon["IDSalon"] if salon else None, int(quiereFotografia), base_id),
+        )
+        event_id = cur.lastrowid
+        for item in service_items:
+            cur.execute(
+                "INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)",
+                (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])),
+            )
+        if fotosReferencia:
+            folder = f"events/{event_id}_{user_id}"
+            for idx, upload in enumerate(fotosReferencia, 1):
+                path = save_upload(upload, folder, f"ref_{idx}")
+                cur.execute("INSERT INTO FotosEvento (Foto,IDEvento,Usuario) VALUES (%s,%s,%s)", (path, event_id, user_id))
+    return {"id": event_id, "ok": True}
+
+
+@app.get("/api/mis-eventos")
+def my_events(identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT e.IDEvento,e.FechaEvento,e.FechaVisita,e.Direccion,e.CantInvitados,e.Tipo,e.Tema,e.Descripcion,e.Estado,e.UsaSalonArkenas,e.IDSalon,s.Nombre salon "
+            "FROM Evento e LEFT JOIN Salon s ON s.IDSalon=e.IDSalon WHERE e.DNIoCUIT=%s ORDER BY e.FechaEvento DESC",
+            (user_id,),
+        )
+        events = []
+        for e in cur.fetchall():
+            cur.execute(
+                "SELECT p.CUIT,p.Nombre,p.Categoria,ep.Observaciones FROM Evento_Proveedor ep JOIN Proveedor p ON p.CUIT=ep.CUIT WHERE ep.IDEvento=%s AND ep.DNIoCUIT=%s ORDER BY p.Nombre",
+                (e["IDEvento"], user_id),
+            )
+            providers = [
+                {"cuit": r["CUIT"], "id": str(r["CUIT"]), "name": r["Nombre"], "category": r["Categoria"], "observaciones": r["Observaciones"]}
+                for r in cur.fetchall()
+            ]
+            cur.execute("SELECT Monto,Metodo,Estado,Fecha FROM PagoSena WHERE IDEvento=%s AND Usuario=%s LIMIT 1", (e["IDEvento"], user_id))
+            payment = cur.fetchone()
+            days_until = (e["FechaEvento"] - date.today()).days
+            editable = e["Estado"] not in {"CANCELADO", "REALIZADO"} and e["FechaEvento"] >= date.today()
+            cancellable = editable and days_until >= 30
+            cur.execute("SELECT PrecioEstimado FROM CatalogoEvento c JOIN Evento ev ON ev.IDCatalogoBase=c.IDCatalogo WHERE ev.IDEvento=%s AND ev.DNIoCUIT=%s", (e["IDEvento"], user_id))
+            cat_price = cur.fetchone()
+            events.append({
+                "id": e["IDEvento"],
+                "date": e["FechaEvento"].isoformat(),
+                "visitDate": e["FechaVisita"].isoformat() if e["FechaVisita"] else None,
+                "address": e["Direccion"],
+                "guests": e["CantInvitados"],
+                "type": e["Tipo"],
+                "theme": e["Tema"] or "",
+                "description": e["Descripcion"],
+                "status": e["Estado"],
+                "usesArkenasSalon": bool(e["UsaSalonArkenas"]),
+                "salon": ({"id": e["IDSalon"], "name": e["salon"]} if e["IDSalon"] else None),
+                "providers": providers,
+                "daysUntil": days_until,
+                "canEdit": editable,
+                "canCancel": cancellable,
+                "cancelReason": ("La cancelación requiere al menos 30 días de anticipación." if editable and not cancellable else None),
+                "catalogPrice": float(cat_price["PrecioEstimado"]) if cat_price else None,
+                "payment": ({"paid": True, "amount": float(payment["Monto"]), "method": payment["Metodo"], "status": payment["Estado"], "date": payment["Fecha"].isoformat()} if payment else {"paid": False}),
+            })
+        return events
+
+
+class EventUpdateIn(BaseModel):
+    fechaEvento: str = Field(..., min_length=10, max_length=10)
+    usaSalonArkenas: bool = False
+    salonId: int | None = None
+    direccionEvento: str | None = None
+    fechaVisitaSalon: str | None = None
+    servicios: list[dict] = Field(default_factory=list)
+
+
+@app.put("/api/mis-eventos/{event_id}")
+def update_event(event_id: int, payload: EventUpdateIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    event_date = parse_date(payload.fechaEvento, "fechaEvento")
+    if event_date <= date.today():
+        api_error("La fecha del evento debe ser futura.", 422, "fechaEvento")
+
+    visit_date = None
+    address = None
+    salon_id = None
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event:
+            api_error("Evento no encontrado.", 404)
+        if event["Estado"] in {"CANCELADO", "REALIZADO"}:
+            api_error("Este evento ya no se puede modificar.", 409)
+
+        if payload.usaSalonArkenas:
+            if not payload.salonId:
+                api_error("Elegí un salón disponible de Arkenas.", 422, "salonId")
+            cur.execute("SELECT * FROM Salon WHERE IDSalon=%s AND Activo=1", (payload.salonId,))
+            salon = cur.fetchone()
+            if not salon:
+                api_error("El salón seleccionado no existe.", 422, "salonId")
+            if event["CantInvitados"] and salon["Capacidad"] < event["CantInvitados"]:
+                api_error("El salón seleccionado no tiene capacidad suficiente.", 422, "salonId")
+            cur.execute("SELECT 1 FROM Evento WHERE IDSalon=%s AND FechaEvento=%s AND Estado <> 'CANCELADO' AND IDEvento<>%s", (payload.salonId, event_date, event_id))
+            if cur.fetchone():
+                api_error("Ese salón ya no está disponible para la fecha elegida.", 409, "salonId")
+            address = salon["Direccion"]
+            salon_id = salon["IDSalon"]
+        else:
+            address = (payload.direccionEvento or "").strip()
+            if not address:
+                api_error("Ingresá la dirección donde se realizará el evento.", 422, "direccionEvento")
+            if not payload.fechaVisitaSalon:
+                api_error("Elegí una fecha previa para la reunión en la locación.", 422, "fechaVisitaSalon")
+            visit_date = parse_date(payload.fechaVisitaSalon, "fechaVisitaSalon")
+            if not date.today() < visit_date < event_date:
+                api_error("La fecha de la reunión debe ser futura y anterior al evento.", 422, "fechaVisitaSalon")
+
+        cur.execute("SELECT 1 FROM Evento WHERE DNIoCUIT=%s AND FechaEvento=%s AND Estado <> 'CANCELADO' AND IDEvento<>%s", (user_id, event_date, event_id))
+        if cur.fetchone():
+            api_error("Ya tenés otro evento para esa fecha.", 409, "fechaEvento")
+
+        provider_ids = []
+        for item in payload.servicios:
+            pid = str(item.get("proveedorId", "")).strip()
+            if not pid.isdigit():
+                api_error("Hay un proveedor seleccionado que no es válido.", 422, "servicios")
+            provider_ids.append(int(pid))
+        if len(provider_ids) != len(set(provider_ids)):
+            api_error("No podés seleccionar el mismo proveedor dos veces.", 422, "servicios")
+        if provider_ids:
+            placeholders = ",".join(["%s"] * len(provider_ids))
+            cur.execute(f"SELECT CUIT FROM Proveedor WHERE Activo=1 AND CUIT IN ({placeholders})", provider_ids)
+            existing = {int(r["CUIT"]) for r in cur.fetchall()}
+            if existing != set(provider_ids):
+                api_error("Hay un proveedor seleccionado que no está disponible.", 422, "servicios")
+
+        cur.execute("UPDATE Evento SET FechaEvento=%s,FechaVisita=%s,Direccion=%s,UsaSalonArkenas=%s,IDSalon=%s WHERE IDEvento=%s AND DNIoCUIT=%s", (event_date, visit_date, address, int(payload.usaSalonArkenas), salon_id, event_id, user_id))
+        cur.execute("DELETE FROM Evento_Proveedor WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        for item in payload.servicios:
+            cur.execute("INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)", (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])))
+    return {"ok": True, "id": event_id}
+
+
+@app.post("/api/mis-eventos/{event_id}/cancelar")
+def cancel_event(event_id: int, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT FechaEvento,Estado FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event:
+            api_error("Evento no encontrado.", 404)
+        if event["Estado"] == "CANCELADO":
+            api_error("El evento ya está cancelado.", 409)
+        days_until = (event["FechaEvento"] - date.today()).days
+        if days_until < 30:
+            api_error("Solo podés cancelar un evento con al menos un mes de anticipación.", 409)
+        cur.execute("UPDATE Evento SET Estado='CANCELADO' WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+    return {"ok": True, "id": event_id}
+
+
+class DepositIn(BaseModel):
+    monto: float = Field(gt=0, le=999999999)
+    metodo: str
+
+
+@app.post("/api/mis-eventos/{event_id}/sena")
+def pay_deposit(event_id: int, payload: DepositIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    metodo = payload.metodo.strip().upper()
+    if metodo not in {"EFECTIVO", "TARJETA"}:
+        api_error("Elegí un medio de pago válido: efectivo o tarjeta.", 422, "metodo")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT IDEvento,FechaEvento,Estado FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event:
+            api_error("Evento no encontrado.", 404)
+        if event["Estado"] == "CANCELADO":
+            api_error("No podés pagar la seña de un evento cancelado.", 409)
+        cur.execute("SELECT IDPago FROM PagoSena WHERE IDEvento=%s AND Usuario=%s", (event_id, user_id))
+        if cur.fetchone():
+            api_error("La seña de este evento ya fue registrada.", 409)
+        cur.execute("INSERT INTO PagoSena (IDEvento,Usuario,Monto,Metodo,Estado) VALUES (%s,%s,%s,%s,'CONFIRMADO')", (event_id, user_id, payload.monto, metodo))
+        pago_id = cur.lastrowid
+    return {"ok": True, "id": pago_id, "metodo": metodo, "monto": payload.monto}
+
+
+
+# ---------------------------------------------------------------------------
+# COMMENTS
+# ---------------------------------------------------------------------------
+
+class CommentIn(BaseModel):
+    serviceRating: float
+    providerRatings: dict[str, float] = Field(default_factory=dict)
+    text: str = Field(min_length=10, max_length=500)
+
+
+@app.post("/api/comentarios")
+def post_comment(payload: CommentIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    if not 1 <= payload.serviceRating <= 5:
+        api_error("La puntuación debe estar entre 1 y 5.", 422, "serviceRating")
+    for rating in payload.providerRatings.values():
+        if not 1 <= rating <= 5:
+            api_error("Las puntuaciones de proveedores deben estar entre 1 y 5.", 422, "providerRatings")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Nombre FROM Usuario WHERE DNIoCUIT=%s AND Activo=1", (user_id,))
+        current_user = cur.fetchone()
+        if not current_user:
+            api_error("La cuenta no existe.", 404)
+        validated = []
+        for provider_id, rating in payload.providerRatings.items():
+            try:
+                cuit = int(provider_id)
+            except ValueError:
+                api_error("Hay una puntuación asociada a un proveedor inválido.", 422, "providerRatings")
+            cur.execute(
+                "SELECT 1 FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT WHERE e.DNIoCUIT=%s AND ep.CUIT=%s AND e.Estado <> 'CANCELADO' AND e.FechaEvento < CURDATE() LIMIT 1",
+                (user_id, cuit),
+            )
+            if not cur.fetchone():
+                api_error("Solo podés calificar proveedores que hayan participado en un evento ya finalizado.", 403, "providerRatings")
+            validated.append((cuit, float(rating)))
+        cur.execute("INSERT INTO Comentarios (Descripcion,Puntuacion,Usuario) VALUES (%s,%s,%s)", (payload.text.strip(), payload.serviceRating, user_id))
+        comment_id = cur.lastrowid
+        for cuit, rating in validated:
+            cur.execute("INSERT INTO ComentarioProveedor (IDComentario,Usuario,CUIT,Puntuacion) VALUES (%s,%s,%s,%s)", (comment_id, user_id, cuit, rating))
+    return {
+        "id": comment_id,
+        "user": current_user["Nombre"],
+        "serviceRating": float(payload.serviceRating),
+        "providerRatings": {str(cuit): rating for cuit, rating in validated},
+        "text": payload.text.strip(),
+        "date": month_label(datetime.now()),
+    }
+
+
+# ---------------------------------------------------------------------------
+# SUGGESTIONS + SUPPORT CHAT
+# ---------------------------------------------------------------------------
+
+@app.post("/api/sugerencias")
+async def create_suggestion(
+    descripcion: str = Form(...),
+    fotos: list[UploadFile] | None = File(None),
+    identity=Depends(current_identity),
+):
+    user_id = get_client(identity)
+    if len(descripcion.strip()) < 10:
+        api_error("La descripción es obligatoria y debe tener al menos 10 caracteres.", 422, "descripcion")
+    if fotos and len(fotos) > MAX_EVENT_PHOTOS:
+        api_error(f"Podés adjuntar hasta {MAX_EVENT_PHOTOS} fotos.", 422, "fotos")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO Sugerencias (Usuario,Descripcion) VALUES (%s,%s)", (user_id, descripcion.strip()))
+        suggestion_id = cur.lastrowid
+        if fotos:
+            folder = f"sugerencias/{suggestion_id}"
+            for idx, upload in enumerate(fotos, 1):
+                path = save_upload(upload, folder, f"ref_{idx}")
+                cur.execute("INSERT INTO SugerenciaFoto (IDSugerencia,Foto) VALUES (%s,%s)", (suggestion_id, path))
+    return {"ok": True, "id": suggestion_id}
+
+
+def get_or_create_chat(conn, user_id: int):
+    cur = conn.cursor()
+    close_stale_chats(conn)
+    cur.execute("SELECT * FROM ChatSoporte WHERE Usuario=%s AND Estado='ACTIVO' ORDER BY IDChat DESC LIMIT 1", (user_id,))
+    chat = cur.fetchone()
+    if chat:
+        return chat
+    cur.execute("INSERT INTO ChatSoporte (Usuario) VALUES (%s)", (user_id,))
+    chat_id = cur.lastrowid
+    cur.execute("INSERT INTO MensajeSoporte (IDChat,RemitenteTipo,Texto) VALUES (%s,'SOPORTE',%s)", (chat_id, "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos."))
+    cur.execute("SELECT * FROM ChatSoporte WHERE IDChat=%s", (chat_id,))
+    return cur.fetchone()
+
+
+@app.get("/api/soporte/chat")
+def get_chat(identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        chat = get_or_create_chat(conn, user_id)
+        cur = conn.cursor()
+        cur.execute("SELECT IDMensaje,RemitenteTipo,Texto,Fecha FROM MensajeSoporte WHERE IDChat=%s ORDER BY Fecha,IDMensaje", (chat["IDChat"],))
+        return {
+            "id": chat["IDChat"],
+            "status": chat["Estado"],
+            "messages": [
+                {"id": r["IDMensaje"], "from": "me" if r["RemitenteTipo"] == "CLIENTE" else "admin", "text": r["Texto"], "date": r["Fecha"].isoformat()}
+                for r in cur.fetchall()
+            ],
+        }
+
+
+class MessageIn(BaseModel):
+    mensaje: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/api/consultas")
+def send_consulta(payload: MessageIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        chat = get_or_create_chat(conn, user_id)
+        if chat["Estado"] != "ACTIVO":
+            api_error("El chat ya fue cerrado. Abrí una nueva conversación.", 409)
+        cur = conn.cursor()
+        cur.execute("INSERT INTO MensajeSoporte (IDChat,RemitenteTipo,Texto) VALUES (%s,'CLIENTE',%s)", (chat["IDChat"], payload.mensaje.strip()))
+        cur.execute("UPDATE ChatSoporte SET UltimaActividad=NOW() WHERE IDChat=%s", (chat["IDChat"],))
+    return {"ok": True, "chatId": chat["IDChat"]}
+
+
+@app.post("/api/soporte/cerrar")
+def close_chat(identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE ChatSoporte SET Estado='CERRADO',FechaCierre=NOW() WHERE Usuario=%s AND Estado='ACTIVO'", (user_id,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# ACCOUNT + REPORTING PROVIDERS
+# ---------------------------------------------------------------------------
+
+@app.get("/api/cuenta")
+def get_account(identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT DNIoCUIT,Correo,Nombre,Telefono,FechaAlta FROM Usuario WHERE DNIoCUIT=%s AND Activo=1", (user_id,))
+        user = cur.fetchone()
+        if not user:
+            api_error("La cuenta no existe.", 404)
+    return {"dni": str(user["DNIoCUIT"]), "correo": user["Correo"], "nombre": user["Nombre"], "telefono": user["Telefono"] or "", "fechaAlta": user["FechaAlta"].date().isoformat()}
+
+
+def delete_block_reason(conn, user_id: int):
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT IDEvento,FechaEvento,Tipo FROM Evento WHERE DNIoCUIT=%s AND Estado <> 'CANCELADO' "
+        "AND FechaEvento BETWEEN CURDATE() AND DATE_ADD(CURDATE(),INTERVAL 7 DAY) ORDER BY FechaEvento LIMIT 1",
+        (user_id,),
+    )
+    row = cur.fetchone()
+    if row:
+        return f"No podés eliminar la cuenta porque tenés reservado un evento para el {row['FechaEvento'].strftime('%d/%m/%Y')}, dentro de los próximos 7 días."
+    return None
+
+
+@app.get("/api/cuenta/puede-eliminar")
+def can_delete_account(identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        reason = delete_block_reason(conn, user_id)
+    return {"canDelete": reason is None, "reason": reason}
+
+
+@app.delete("/api/cuenta")
+def delete_account(identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    with db_conn() as conn:
+        reason = delete_block_reason(conn, user_id)
+        if reason:
+            api_error(reason, 409)
+        cur = conn.cursor()
+        cur.execute("SELECT Correo,Nombre FROM Usuario WHERE DNIoCUIT=%s", (user_id,))
+        user = cur.fetchone()
+        if not user:
+            api_error("La cuenta no existe.", 404)
+        cur.execute("INSERT INTO AuditoriaEliminacion (TipoCuenta,Identificacion,IDAdministrador,Motivo) VALUES ('CLIENTE',%s,NULL,%s)", (user_id, "Eliminación solicitada por el propio cliente."))
+        cur.execute("SELECT IDEvento FROM Evento WHERE DNIoCUIT=%s", (user_id,))
+        event_ids = [r["IDEvento"] for r in cur.fetchall()]
+        if event_ids:
+            marks = ",".join(["%s"] * len(event_ids))
+            cur.execute(f"DELETE FROM FotosEvento WHERE Usuario=%s AND IDEvento IN ({marks})", [user_id, *event_ids])
+            cur.execute(f"DELETE FROM Evento_Proveedor WHERE DNIoCUIT=%s AND IDEvento IN ({marks})", [user_id, *event_ids])
+            cur.execute(f"DELETE FROM Evento WHERE DNIoCUIT=%s AND IDEvento IN ({marks})", [user_id, *event_ids])
+        cur.execute("DELETE FROM Usuario WHERE DNIoCUIT=%s", (user_id,))
+    sent = send_management_email(
+        "Arkenas - Baja de cuenta de cliente",
+        f"Se eliminó la cuenta de {user['Nombre']} ({user_id}, {user['Correo']}) por solicitud del propio cliente."
+    )
+    return {"ok": True, "emailSent": sent}
+
+
+@app.post("/api/mis-eventos/{event_id}/reportes")
+async def report_provider(
+    event_id: int,
+    proveedor: str = Form(...),
+    descripcion: str = Form(...),
+    foto: UploadFile = File(...),
+    identity=Depends(current_identity),
+):
+    user_id = get_client(identity)
+    try:
+        cuit = int(proveedor)
+    except ValueError:
+        api_error("El proveedor indicado no es válido.", 422, "proveedor")
+    if not descripcion.strip():
+        api_error("El reporte necesita una descripción.", 422, "descripcion")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT e.FechaEvento,e.Estado FROM Evento e WHERE e.IDEvento=%s AND e.DNIoCUIT=%s", (event_id, user_id))
+        event = cur.fetchone()
+        if not event or event["Estado"] == "CANCELADO" or event["FechaEvento"] >= date.today():
+            api_error("Solo podés reportar proveedores después de realizado el evento.", 403)
+        cur.execute("SELECT 1 FROM Evento_Proveedor WHERE IDEvento=%s AND DNIoCUIT=%s AND CUIT=%s", (event_id, user_id, cuit))
+        if not cur.fetchone():
+            api_error("Solo podés reportar proveedores que participaron de tu evento.", 403)
+        path = save_upload(foto, f"reportes/{event_id}_{user_id}", "prueba")
+        cur.execute(
+            "INSERT INTO Reportes (Descripcion,FotoPrueba,Usuario,Proveedor,IDEvento) VALUES (%s,%s,%s,%s,%s)",
+            (descripcion.strip()[:500], path, user_id, cuit, event_id),
+        )
+        report_id = cur.lastrowid
+    return {"ok": True, "id": report_id}
+
+
+# ---------------------------------------------------------------------------
+# PROVIDER PROFILE
+# ---------------------------------------------------------------------------
+
+@app.get("/api/proveedores/{cuit}")
+def provider_detail(cuit: int, identity=Depends(current_identity)):
+    if identity.get("role") not in {"proveedor", "admin", "cliente"}:
+        api_error("Sin permisos.", 403)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT CUIT,Nombre,Categoria,DescProducto,Tint,ObsHint,Correo,UsuarioLogin,StockInicial FROM Proveedor WHERE CUIT=%s AND Activo=1", (cuit,))
+        p = cur.fetchone()
+        if not p:
+            api_error("Proveedor no encontrado.", 404)
+        cur.execute("SELECT ID,Foto,Titulo,Nota FROM FotosProveedor WHERE CUIT=%s ORDER BY ID", (cuit,))
+        photos = [{"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]} for r in cur.fetchall()]
+    return {"id": str(p["CUIT"]), "cuit": p["CUIT"], "name": p["Nombre"], "category": p["Categoria"], "desc": p["DescProducto"], "works": photos, "correo": p["Correo"] or "", "usuario": p["UsuarioLogin"] or "", "stockInicial": p["StockInicial"]}
+
+
+@app.put("/api/proveedores/{cuit}")
+async def update_provider(
+    cuit: int,
+    desc: str = Form(...),
+    works: str = Form("[]"),
+    fotos: list[UploadFile] | None = File(None),
+    identity=Depends(current_identity),
+):
+    actor_cuit = get_provider(identity)
+    if actor_cuit != cuit:
+        api_error("Solo podés editar tu propio perfil.", 403)
+    if len(desc.strip()) > 255:
+        api_error("La descripción es demasiado larga.", 422, "desc")
+    try:
+        metadata = json.loads(works or "[]")
+    except json.JSONDecodeError:
+        api_error("Las fotos existentes no son válidas.", 422, "works")
+    metadata = metadata if isinstance(metadata, list) else []
+    if len(metadata) + len(fotos or []) > MAX_PROVIDER_PHOTOS:
+        api_error(f"Podés tener hasta {MAX_PROVIDER_PHOTOS} fotos.", 422, "fotos")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM Proveedor WHERE CUIT=%s AND Activo=1", (cuit,))
+        if not cur.fetchone():
+            api_error("Proveedor no encontrado.", 404)
+        cur.execute("UPDATE Proveedor SET DescProducto=%s WHERE CUIT=%s", (desc.strip(), cuit))
+        # Replace the gallery atomically, preserving the URLs of existing files.
+        cur.execute("DELETE FROM FotosProveedor WHERE CUIT=%s", (cuit,))
+        for item in metadata:
+            img = str(item.get("img") or "")
+            if not (img.startswith("/uploads/") or img.startswith("/Imagenes/")):
+                continue
+            cur.execute(
+                "INSERT INTO FotosProveedor (Foto,CUIT,Titulo,Nota) VALUES (%s,%s,%s,%s)",
+                (img, cuit, str(item.get("title") or "Trabajo")[:90], str(item.get("note") or "")[:90]),
+            )
+        for idx, upload in enumerate(fotos or [], 1):
+            path = save_upload(upload, f"providers/{cuit}", f"work_{idx}")
+            cur.execute(
+                "INSERT INTO FotosProveedor (Foto,CUIT,Titulo,Nota) VALUES (%s,%s,%s,%s)",
+                (path, cuit, Path(upload.filename or "Trabajo").stem[:90], "Nuevo trabajo"),
+            )
+        cur.execute("SELECT ID,Foto,Titulo,Nota FROM FotosProveedor WHERE CUIT=%s ORDER BY ID", (cuit,))
+        saved_works = [
+            {"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]}
+            for r in cur.fetchall()
+        ]
+    return {"ok": True, "works": saved_works}
+
+
+# ---------------------------------------------------------------------------
+# ADMIN
+# ---------------------------------------------------------------------------
+
+@app.get("/api/admin/reportes")
+def admin_reports(identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT r.IDReporte,r.Descripcion,r.FotoPrueba,r.Fecha,r.Estado,r.Usuario,r.Proveedor,r.IDEvento,u.Nombre usuarioNombre,u.Correo usuarioCorreo,p.Nombre proveedorNombre,p.CUIT "
+            "FROM Reportes r JOIN Usuario u ON u.DNIoCUIT=r.Usuario JOIN Proveedor p ON p.CUIT=r.Proveedor ORDER BY r.Fecha DESC"
+        )
+        return [
+            {"id": r["IDReporte"], "descripcion": r["Descripcion"], "foto": r["FotoPrueba"], "fecha": r["Fecha"].isoformat(), "estado": r["Estado"], "usuario": {"id": str(r["Usuario"]), "nombre": r["usuarioNombre"], "correo": r["usuarioCorreo"]}, "proveedor": {"cuit": str(r["CUIT"]), "nombre": r["proveedorNombre"]}, "eventId": r["IDEvento"]}
+            for r in cur.fetchall()
+        ]
+
+
+class EvaluationIn(BaseModel):
+    valido: bool
+    justificacion: str = Field(min_length=5, max_length=1000)
+
+
+@app.post("/api/admin/reportes/{report_id}/evaluacion")
+def evaluate_report(report_id: int, payload: EvaluationIn, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT r.*,u.Nombre usuarioNombre,u.Correo usuarioCorreo,p.Nombre proveedorNombre,p.CUIT FROM Reportes r "
+            "JOIN Usuario u ON u.DNIoCUIT=r.Usuario JOIN Proveedor p ON p.CUIT=r.Proveedor WHERE r.IDReporte=%s",
+            (report_id,),
+        )
+        report = cur.fetchone()
+        if not report:
+            api_error("Reporte no encontrado.", 404)
+        cur.execute("SELECT 1 FROM EvaluacionReporte WHERE IDReporte=%s", (report_id,))
+        if cur.fetchone():
+            api_error("Este reporte ya fue evaluado.", 409)
+        cur.execute(
+            "INSERT INTO EvaluacionReporte (IDReporte,IDAdministrador,Valido,Justificacion) VALUES (%s,%s,%s,%s)",
+            (report_id, admin_id, int(payload.valido), payload.justificacion.strip()),
+        )
+        cur.execute("UPDATE Reportes SET Estado=%s WHERE IDReporte=%s", ("VALIDO" if payload.valido else "NO_VALIDO", report_id))
+    body = (
+        f"Reporte #{report_id}\n\nUsuario: {report['Usuario']} - {report['usuarioNombre']} ({report['usuarioCorreo']})\n"
+        f"Proveedor: {report['CUIT']} - {report['proveedorNombre']}\nEvento: #{report['IDEvento']}\n\n"
+        f"Descripción:\n{report['Descripcion']}\n\nResultado: {'VÁLIDO' if payload.valido else 'NO VÁLIDO'}\n"
+        f"Justificación del administrador:\n{payload.justificacion.strip()}\n"
+    )
+    sent = send_management_email("Arkenas - Evaluación de reporte", body)
+    with db_conn() as conn:
+        conn.cursor().execute("UPDATE EvaluacionReporte SET EmailEnviado=%s WHERE IDReporte=%s", (int(sent), report_id))
+    return {"ok": True, "emailSent": sent}
+
+
+@app.get("/api/admin/usuarios")
+def admin_users(identity=Depends(require_role("admin"))):
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT DNIoCUIT,Nombre,Correo,Telefono,FechaAlta FROM Usuario WHERE Activo=1 ORDER BY Nombre")
+        return [{"id": str(r["DNIoCUIT"]), "nombre": r["Nombre"], "correo": r["Correo"], "telefono": r["Telefono"] or "", "fechaAlta": r["FechaAlta"].isoformat()} for r in cur.fetchall()]
+
+
+@app.get("/api/admin/proveedores")
+def admin_providers(identity=Depends(require_role("admin"))):
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT CUIT,Nombre,Categoria,DescProducto,StockInicial,Correo,UsuarioLogin FROM Proveedor WHERE Activo=1 ORDER BY Nombre")
+        return [{"id": str(r["CUIT"]), "cuit": r["CUIT"], "nombre": r["Nombre"], "categoria": r["Categoria"], "desc": r["DescProducto"], "stockInicial": r["StockInicial"], "correo": r["Correo"] or "", "usuario": r["UsuarioLogin"] or ""} for r in cur.fetchall()]
+
+
+class DeleteReasonIn(BaseModel):
+    motivo: str = Field(min_length=3, max_length=1000)
+
+
+def admin_delete_client_by_id(conn, target_id: int, admin_id: int, reason: str):
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM Usuario WHERE DNIoCUIT=%s AND Activo=1", (target_id,))
+    target = cur.fetchone()
+    if not target:
+        api_error("Cliente no encontrado.", 404)
+    cur.execute("INSERT INTO AuditoriaEliminacion (TipoCuenta,Identificacion,IDAdministrador,Motivo) VALUES ('CLIENTE',%s,%s,%s)", (target_id, admin_id, reason))
+    cur.execute("SELECT IDEvento FROM Evento WHERE DNIoCUIT=%s", (target_id,))
+    ids = [r["IDEvento"] for r in cur.fetchall()]
+    if ids:
+        marks = ",".join(["%s"] * len(ids))
+        cur.execute(f"DELETE FROM FotosEvento WHERE Usuario=%s AND IDEvento IN ({marks})", [target_id, *ids])
+        cur.execute(f"DELETE FROM Evento_Proveedor WHERE DNIoCUIT=%s AND IDEvento IN ({marks})", [target_id, *ids])
+        cur.execute(f"DELETE FROM Evento WHERE DNIoCUIT=%s AND IDEvento IN ({marks})", [target_id, *ids])
+    cur.execute("DELETE FROM Usuario WHERE DNIoCUIT=%s", (target_id,))
+    return target
+
+
+@app.delete("/api/admin/usuarios/{target_id}")
+def admin_delete_user(target_id: int, payload: DeleteReasonIn, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    with db_conn() as conn:
+        target = admin_delete_client_by_id(conn, target_id, admin_id, payload.motivo.strip())
+    sent = send_management_email(
+        "Arkenas - Eliminación administrativa de cliente",
+        f"Administrador #{admin_id} eliminó la cuenta {target_id} ({target['Nombre']}, {target['Correo']}).\n\nMotivo:\n{payload.motivo.strip()}"
+    )
+    return {"ok": True, "emailSent": sent}
+
+
+@app.delete("/api/admin/proveedores/{cuit}")
+def admin_delete_provider(cuit: int, payload: DeleteReasonIn, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM Proveedor WHERE CUIT=%s AND Activo=1", (cuit,))
+        target = cur.fetchone()
+        if not target:
+            api_error("Proveedor no encontrado.", 404)
+        # Keep an audit record, then remove dependent rows in a safe order.
+        cur.execute("INSERT INTO AuditoriaEliminacion (TipoCuenta,Identificacion,IDAdministrador,Motivo) VALUES ('PROVEEDOR',%s,%s,%s)", (cuit, admin_id, payload.motivo.strip()))
+        cur.execute("DELETE FROM ComentarioProveedor WHERE CUIT=%s", (cuit,))
+        cur.execute("DELETE FROM Evento_Proveedor WHERE CUIT=%s", (cuit,))
+        cur.execute("DELETE FROM CatalogoEventoProveedor WHERE CUIT=%s", (cuit,))
+        cur.execute("DELETE FROM Reportes WHERE Proveedor=%s", (cuit,))
+        cur.execute("DELETE FROM FotosProveedor WHERE CUIT=%s", (cuit,))
+        cur.execute("DELETE FROM Proveedor WHERE CUIT=%s", (cuit,))
+    sent = send_management_email(
+        "Arkenas - Eliminación administrativa de proveedor",
+        f"Administrador #{admin_id} eliminó al proveedor {cuit} ({target['Nombre']}).\n\nMotivo:\n{payload.motivo.strip()}"
+    )
+    return {"ok": True, "emailSent": sent}
+
+
+class ProviderCreateIn(BaseModel):
+    cuit: int
+    nombre: str = Field(min_length=2, max_length=90)
+    categoria: str = Field(min_length=2, max_length=90)
+    descripcion: str = Field(min_length=2, max_length=255)
+    stockInicial: int = Field(ge=0)
+    correo: str | None = None
+    usuarioLogin: str | None = None
+    contrasena: str | None = Field(default=None, min_length=8, max_length=120)
+
+
+@app.post("/api/admin/proveedores")
+def create_provider(payload: ProviderCreateIn, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    username = (payload.usuarioLogin or f"prov_{payload.cuit}").strip()
+    temp_password = payload.contrasena or secrets.token_urlsafe(10)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM Proveedor WHERE CUIT=%s", (payload.cuit,))
+        if cur.fetchone():
+            api_error("Ya existe un proveedor con ese CUIT.", 409, "cuit")
+        cur.execute("SELECT 1 FROM Proveedor WHERE UsuarioLogin=%s", (username,))
+        if cur.fetchone():
+            api_error("Ese usuario de proveedor ya existe.", 409, "usuarioLogin")
+        cur.execute(
+            "INSERT INTO Proveedor (CUIT,StockInicial,DescProducto,Nombre,Categoria,Correo,UsuarioLogin,Contrasena) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (payload.cuit, payload.stockInicial, payload.descripcion.strip(), payload.nombre.strip(), payload.categoria.strip(), (payload.correo or None), username, hash_password(temp_password)),
+        )
+    return {"ok": True, "cuit": payload.cuit, "usuario": username, "contrasenaInicial": temp_password}
+
+
+class CatalogOrderIn(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+@app.get("/api/admin/catalogo")
+def admin_catalog(identity=Depends(require_role("admin"))):
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT IDCatalogo,Nombre,Tipo,Orden,PrecioEstimado FROM CatalogoEvento WHERE Activo=1 ORDER BY Orden,IDCatalogo")
+        return [{"id": r["IDCatalogo"], "name": r["Nombre"], "type": r["Tipo"], "order": r["Orden"], "price": float(r["PrecioEstimado"])} for r in cur.fetchall()]
+
+
+@app.put("/api/admin/catalogo/orden")
+def reorder_catalog(payload: CatalogOrderIn, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    unique_ids = list(dict.fromkeys(payload.ids))
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT IDCatalogo FROM CatalogoEvento WHERE Activo=1")
+        existing = {r["IDCatalogo"] for r in cur.fetchall()}
+        if set(unique_ids) != existing:
+            api_error("La lista del catálogo no coincide con los eventos existentes.", 422, "ids")
+        for pos, cat_id in enumerate(unique_ids, 1):
+            cur.execute("UPDATE CatalogoEvento SET Orden=%s WHERE IDCatalogo=%s", (pos, cat_id))
+    return {"ok": True, "adminId": admin_id}
+
+
+@app.get("/api/admin/soporte")
+def admin_support(identity=Depends(require_role("admin"))):
+    close_stale_chats()
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT c.IDChat,c.Usuario,c.Estado,c.FechaInicio,c.UltimaActividad,u.Nombre,u.Correo "
+            "FROM ChatSoporte c JOIN Usuario u ON u.DNIoCUIT=c.Usuario WHERE c.Estado='ACTIVO' ORDER BY c.UltimaActividad DESC"
+        )
+        chats = cur.fetchall()
+        result = []
+        for chat in chats:
+            cur.execute("SELECT IDMensaje,RemitenteTipo,Texto,Fecha FROM MensajeSoporte WHERE IDChat=%s ORDER BY Fecha,IDMensaje", (chat["IDChat"],))
+            result.append({
+                "id": chat["IDChat"],
+                "usuario": {"id": str(chat["Usuario"]), "nombre": chat["Nombre"], "correo": chat["Correo"]},
+                "estado": chat["Estado"],
+                "fechaInicio": chat["FechaInicio"].isoformat(),
+                "ultimaActividad": chat["UltimaActividad"].isoformat(),
+                "messages": [{"id": r["IDMensaje"], "from": r["RemitenteTipo"], "text": r["Texto"], "date": r["Fecha"].isoformat()} for r in cur.fetchall()],
+            })
+        return {"activeCount": len(result), "chats": result}
+
+
+@app.post("/api/admin/soporte/{chat_id}/mensajes")
+def admin_support_message(chat_id: int, payload: MessageIn, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Estado FROM ChatSoporte WHERE IDChat=%s", (chat_id,))
+        chat = cur.fetchone()
+        if not chat or chat["Estado"] != "ACTIVO":
+            api_error("El chat no está activo.", 409)
+        cur.execute("INSERT INTO MensajeSoporte (IDChat,RemitenteTipo,Texto) VALUES (%s,'SOPORTE',%s)", (chat_id, payload.mensaje.strip()))
+        cur.execute("UPDATE ChatSoporte SET UltimaActividad=NOW() WHERE IDChat=%s", (chat_id,))
+    return {"ok": True, "adminId": admin_id}
+
+
+@app.post("/api/admin/soporte/{chat_id}/cerrar")
+def admin_close_support(chat_id: int, identity=Depends(require_role("admin"))):
+    admin_id = get_admin(identity)
+    with db_conn() as conn:
+        conn.cursor().execute("UPDATE ChatSoporte SET Estado='CERRADO',FechaCierre=NOW() WHERE IDChat=%s AND Estado='ACTIVO'", (chat_id,))
+    return {"ok": True, "adminId": admin_id}

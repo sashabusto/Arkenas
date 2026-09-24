@@ -1,0 +1,52 @@
+services:
+  - type: web
+    name: arkenas
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "4000"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DB
+        value: arkenas
+      - key: MYSQL_SSL
+        value: "true"
+      - key: MYSQL_SSL_VERIFY_CERT
+        value: "true"
+      - key: MYSQL_SSL_VERIFY_IDENTITY
+        value: "false"
+      - key: MYSQL_SSL_CA
+        value: /etc/secrets/tidb-ca.pem
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRE_HOURS
+        value: "8"
+      - key: AUTO_INIT_DB
+        value: "false"
+      - key: AUTO_SEED
+        value: "false"
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: REPORT_EMAIL
+        value: fiestasarkenas@gmail.com
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        value: onboarding@resend.dev
+      - key: MAX_UPLOAD_MB
+        value: "5"
+      - key: MAX_EVENT_PHOTOS
+        value: "6"
+      - key: MAX_PROVIDER_PHOTOS
+        value: "6"
+      - key: MAX_SUGGESTION_PHOTOS
+        value: "6"

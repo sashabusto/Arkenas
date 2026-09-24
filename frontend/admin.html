@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arkenas · Panel administrativo</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#241a38;background:#fbf9fd}body{margin:0}.wrap{max-width:1100px;margin:auto;padding:32px 20px}header{background:#1b1030;color:#fff;padding:18px 20px;position:sticky;top:0}.brand{font-weight:800}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}.card{background:#fff;border:1px solid #e3d9f0;border-radius:16px;padding:18px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}input,textarea,button,select{font:inherit}input,textarea,select{width:100%;padding:10px;border:1px solid #d8cee5;border-radius:10px;box-sizing:border-box;margin:.35rem 0 1rem}button{border:0;border-radius:10px;padding:10px 14px;background:#5b37a0;color:#fff;cursor:pointer}button.secondary{background:#eee8f5;color:#3a2266}.muted{color:#6a5e80}.error{color:#c7283f}.ok{color:#1e8e5a}.item{border-top:1px solid #eee8f5;padding-top:12px;margin-top:12px}.pill{display:inline-block;padding:4px 8px;border-radius:999px;background:#f3edfa;color:#3a2266;font-size:.8rem}
+  </style>
+</head>
+<body>
+<header><div class="wrap" style="padding:0"><span class="brand">Arkenas · Administración</span></div></header>
+<main class="wrap">
+<section id="login" class="card" style="max-width:480px;margin:50px auto">
+<h1>Ingresar</h1><p class="muted">Panel de reportes, cuentas, catálogo y soporte.</p>
+<input id="user" placeholder="Correo de administrador" autocomplete="username" value="admin@arkenas.local">
+<input id="pass" placeholder="Contraseña" type="password" autocomplete="current-password">
+<button onclick="login()">Ingresar</button><p id="loginMsg" class="error"></p>
+</section>
+<section id="panel" style="display:none">
+<div class="row" style="justify-content:space-between"><h1>Panel administrativo</h1><button class="secondary" onclick="logout()">Cerrar sesión</button></div>
+<div class="grid">
+<div class="card"><h2>Reportes</h2><div id="reports">Cargando…</div></div>
+<div class="card"><h2>Clientes</h2><div id="users">Cargando…</div></div>
+<div class="card"><h2>Proveedores</h2><div id="providers">Cargando…</div><hr><h3>Crear perfil de proveedor</h3><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:10px"><div><input id="new-cuit" placeholder="CUIT"></div><div><input id="new-name" placeholder="Nombre"></div><div><input id="new-cat" placeholder="Categoría"></div><div><input id="new-stock" type="number" min="0" placeholder="Stock inicial"></div><div><input id="new-email" type="email" placeholder="Correo (opcional)"></div><div><input id="new-user" placeholder="Usuario (opcional)"></div></div><textarea id="new-desc" placeholder="Descripción del servicio"></textarea><input id="new-pass" type="password" placeholder="Contraseña (opcional; se genera una si se deja vacía)"><button onclick="createProvider()">Crear proveedor</button><p id="providerMsg" class="muted"></p></div>
+<div class="card"><h2>Catálogo</h2><div id="catalog">Cargando…</div></div>
+<div class="card" style="grid-column:1/-1"><h2>Soporte activo</h2><div id="support">Cargando…</div></div>
+</div></section>
+</main>
+<script>
+let token=localStorage.getItem('arkenas_admin_token')||'';
+const $=id=>document.getElementById(id);
+async function api(path,options={}){const h=new Headers(options.headers||{});if(token)h.set('Authorization','Bearer '+token);if(options.body&&!h.has('Content-Type')&&!(options.body instanceof FormData))h.set('Content-Type','application/json');const r=await fetch(path,{...options,headers:h});const d=await r.json().catch(()=>({}));if(!r.ok)throw d.error||{message:'Error'};return d}
+async function login(){try{const d=await api('/api/admin/login',{method:'POST',body:JSON.stringify({usuario:$('user').value,password:$('pass').value})});token=d.token;localStorage.setItem('arkenas_admin_token',token);$('login').style.display='none';$('panel').style.display='block';loadAll()}catch(e){$('loginMsg').textContent=e.message||'No se pudo iniciar sesión'}}
+function logout(){localStorage.removeItem('arkenas_admin_token');location.reload()}
+async function loadAll(){await Promise.all([loadReports(),loadUsers(),loadProviders(),loadCatalog(),loadSupport()])}
+async function loadReports(){try{const d=await api('/api/admin/reportes');$('reports').innerHTML=d.length?d.map(r=>`<div class="item"><div><span class="pill">#${r.id}</span> <b>${esc(r.proveedor?.nombre||'Proveedor')}</b></div><p>${esc(r.descripcion)}</p><p class="muted">Cliente: ${esc(r.usuario?.correo||r.usuario?.id||'')} · Evento #${r.eventId} · Estado: ${r.estado}</p>${r.foto?`<img src="${esc(r.foto)}" alt="Prueba del reporte" style="display:block;width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin:.6rem 0">`:''}${r.estado==='PENDIENTE'?`<input id="reason-${r.id}" placeholder="Justificación"><div class="row"><button onclick="evalReport(${r.id},true)">Marcar válido</button><button class="secondary" onclick="evalReport(${r.id},false)">Marcar no válido</button></div>`:`<p class="muted">Evaluado.</p>`}</div>`).join(''):'<p class="muted">No hay reportes.</p>'}catch(e){$('reports').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
+async function evalReport(id,val){const reason=($('reason-'+id)||{}).value||'';if(!reason.trim())return alert('Ingresá una justificación.');try{await api('/api/admin/reportes/'+id+'/evaluacion',{method:'POST',body:JSON.stringify({valido:val,justificacion:reason})});await loadReports()}catch(e){alert(e.message||'No se pudo evaluar el reporte.')}}
+async function loadUsers(){try{const d=await api('/api/admin/usuarios');$('users').innerHTML=d.map(u=>`<div class="item"><b>${esc(u.nombre)}</b><div class="muted">${esc(u.correo)} · ${u.id}</div><button class="secondary" onclick="deleteUser('${u.id}')">Eliminar</button></div>`).join('')||'<p class="muted">Sin clientes.</p>'}catch(e){$('users').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
+async function deleteUser(id){const reason=prompt('Motivo de la eliminación:');if(!reason)return;try{await api('/api/admin/usuarios/'+id,{method:'DELETE',body:JSON.stringify({motivo:reason})});await loadUsers()}catch(e){alert(e.message||'No se pudo eliminar la cuenta.')}}
+async function loadProviders(){try{const d=await api('/api/admin/proveedores');$('providers').innerHTML=d.map(p=>`<div class="item"><b>${esc(p.nombre)}</b><div class="muted">${p.cuit} · ${esc(p.categoria)} · stock ${p.stockInicial}</div><div class="muted">Acceso: ${esc(p.usuario||'—')}</div><button class="secondary" onclick="deleteProvider('${p.cuit}')">Eliminar</button></div>`).join('')||'<p class="muted">Sin proveedores.</p>'}catch(e){$('providers').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
+async function deleteProvider(id){const reason=prompt('Motivo de la eliminación:');if(!reason)return;try{await api('/api/admin/proveedores/'+id,{method:'DELETE',body:JSON.stringify({motivo:reason})});await loadProviders()}catch(e){alert(e.message||'No se pudo eliminar el proveedor.')}}
+async function createProvider(){const payload={cuit:Number($('new-cuit').value),nombre:$('new-name').value.trim(),categoria:$('new-cat').value.trim(),descripcion:$('new-desc').value.trim(),stockInicial:Number($('new-stock').value||0),correo:$('new-email').value.trim()||null,usuarioLogin:$('new-user').value.trim()||null,contrasena:$('new-pass').value||null};try{const d=await api('/api/admin/proveedores',{method:'POST',body:JSON.stringify(payload)});$('providerMsg').className='ok';$('providerMsg').textContent=`Proveedor creado. Usuario: ${d.usuario} · Contraseña inicial: ${d.contrasenaInicial}. Guardá estas credenciales para entregárselas al proveedor.`;['new-cuit','new-name','new-cat','new-stock','new-email','new-user','new-desc','new-pass'].forEach(id=>$(id).value='');await loadProviders()}catch(e){$('providerMsg').className='error';$('providerMsg').textContent=e.message||'No se pudo crear el proveedor.'}}
+async function loadCatalog(){try{window.catalog=await api('/api/admin/catalogo');renderCatalog()}catch(e){$('catalog').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
+function renderCatalog(){const d=window.catalog||[];$('catalog').innerHTML=(d.length?d.map((c,i)=>`<div class="item" draggable="true" data-index="${i}" ondragstart="dragCatalog(event,${i})" ondragover="event.preventDefault()" ondrop="dropCatalog(event,${i})" style="cursor:grab"><b>${esc(c.name)}</b><div class="muted">#${c.id} · ${esc(c.type)} · posición ${i+1} · ${money(c.price)}</div></div>`).join(''):'<p class="muted">Sin eventos publicados.</p>')+`<p class="muted" style="margin-top:10px">Mantené apretado un evento y arrastralo a otra posición para reordenar el catálogo.</p>`}
+let dragIndex=null;
+function dragCatalog(event,index){dragIndex=index;event.dataTransfer.effectAllowed='move'}
+async function dropCatalog(event,targetIndex){event.preventDefault();if(dragIndex===null||dragIndex===targetIndex)return;const moved=window.catalog.splice(dragIndex,1)[0];window.catalog.splice(targetIndex,0,moved);dragIndex=null;renderCatalog();try{await api('/api/admin/catalogo/orden',{method:'PUT',body:JSON.stringify({ids:window.catalog.map(x=>x.id)})})}catch(e){alert(e.message||'No se pudo guardar el orden.');await loadCatalog()}}
+async function loadSupport(){try{const d=await api('/api/admin/soporte');$('support').innerHTML=`<p><span class="pill">${d.activeCount} activas</span></p>`+(d.chats.length?d.chats.map(c=>`<div class="item"><b>${esc(c.usuario.nombre)}</b><div>${c.messages.map(m=>`<p><b>${m.from==='CLIENTE'?'Cliente':'Soporte'}:</b> ${esc(m.text)}</p>`).join('')}</div><input id="chat-${c.id}" placeholder="Responder"><div class="row"><button onclick="reply(${c.id})">Responder</button><button class="secondary" onclick="closeChat(${c.id})">Finalizar</button></div></div>`).join(''):'<p class="muted">No hay chats activos.</p>')}catch(e){$('support').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
+async function reply(id){const el=$('chat-'+id);if(!el.value.trim())return;try{await api('/api/admin/soporte/'+id+'/mensajes',{method:'POST',body:JSON.stringify({mensaje:el.value.trim()})});await loadSupport()}catch(e){alert(e.message||'No se pudo responder.')}}
+async function closeChat(id){try{await api('/api/admin/soporte/'+id+'/cerrar',{method:'POST'});await loadSupport()}catch(e){alert(e.message||'No se pudo cerrar el chat.')}}
+function money(n){return new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',maximumFractionDigits:0}).format(Number(n)||0)}
+function esc(s){return String(s??'').replace(/[&<>"]/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[x]))}
+if(token){$('login').style.display='none';$('panel').style.display='block';loadAll().catch(()=>logout())}
+</script>
+</body>
+</html>
