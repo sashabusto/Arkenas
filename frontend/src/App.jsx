@@ -1822,8 +1822,17 @@ function CatalogPage({ data, goto }) {
 
       {open && (
         <Modal onClose={() => setOpen(null)} label={`Detalle de ${open.name}`}>
-          <div className="cat-vis tall" style={{ background: typeOf(open.type).grad }}>
-            <span className="cat-art"><Art kind={typeOf(open.type).art} /></span>
+          <div
+            className="cat-vis tall"
+            style={{
+              background: typeOf(open.type).grad,
+              backgroundImage: open.img
+                ? `linear-gradient(rgba(0,0,0,.20), rgba(0,0,0,.20)), url("${open.img}")`
+                : typeOf(open.type).grad,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+            }}
+          >
             <span className="cat-badge">{typeOf(open.type).name}</span>
           </div>
           <div className="modal-body">
