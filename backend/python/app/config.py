@@ -31,3 +31,4 @@ MYSQL_SSL_CA = _env('MYSQL_SSL_CA', '')
 
 JWT_SECRET = _env('JWT_SECRET', 'dev-only-change-me')
 JWT_EXPIRE_HOURS = int(_env('JWT_EXPIRE_HOURS', '8'))
+CREATE_DEMO_ACCOUNTS = _env('CREATE_DEMO_ACCOUNTS', 'false').lower() in {'1', 'true', 'yes', 'on'}

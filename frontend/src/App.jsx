@@ -277,8 +277,10 @@ const providerCuitFromUiId = (id) => {
 
 const catalogUiIdFromDbId = (id) => `cat${id}`;
 const catalogDbIdFromUiId = (id) => {
-  const m = String(id || "").match(/^cat(\d+)$/);
-  return m ? Number(m[1]) : Number(id);
+  if (id === null || id === undefined || id === "") return null;
+  const m = String(id).match(/^cat(\d+)$/);
+  const n = m ? Number(m[1]) : Number(id);
+  return Number.isFinite(n) && n > 0 ? n : null;
 };
 
 const manualProviderFor = (id, name) =>
@@ -481,7 +483,9 @@ const api = {
     if (payload.salonId) fd.append("salonId", String(payload.salonId));
 
     const catalogoBaseId = catalogDbIdFromUiId(payload.catalogoBaseId);
-    if (Number.isFinite(catalogoBaseId)) fd.append("catalogoBaseId", String(catalogoBaseId));
+    if (catalogoBaseId) fd.append("catalogoBaseId", String(catalogoBaseId));
+    fd.append("montoSena", String(payload.montoSena));
+    fd.append("metodoPago", payload.metodoPago);
 
     for (const file of payload.fotosReferencia || []) {
       fd.append("fotosReferencia", file);
@@ -557,6 +561,14 @@ const api = {
     return request("/api/cuenta");
   },
 
+  // PUT /api/cuenta
+  async updateAccount(payload) {
+    return request("/api/cuenta", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
   // GET /api/cuenta/puede-eliminar
   async canDeleteAccount() {
     return request("/api/cuenta/puede-eliminar");
@@ -605,6 +617,10 @@ const api = {
     if (!cuit) throw { field: "general", message: "No encontramos el CUIT del proveedor." };
 
     const fd = new FormData();
+    fd.append("nombre", String(patch.name || "").trim());
+    fd.append("categoria", String(patch.category || "").trim());
+    fd.append("correo", String(patch.correo || "").trim());
+    fd.append("stockInicial", String(Number(patch.stockInicial) || 0));
     fd.append("desc", String(patch.desc || "").trim());
 
     const metadata = [];
@@ -972,7 +988,7 @@ function LoginForm({ onLogin, notice }) {
       <TextField label="DNI" id="l-dni" value={f.dni} onChange={set("dni")} error={err.dni} onEnter={submit} inputMode="numeric" autoComplete="off" placeholder="Sin puntos" />
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
       <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Verificando…" : "Iniciar sesión"}</button>
-      <p className="demo">Prueba de BD: correo <b>lucia.martin@arkenas.local</b>, contraseña <b>arkenas123</b> o DNI <b>40123456</b>.</p>
+      <p className="demo">Cliente demo: correo <b>cliente.demo@arkenas.local</b>, contraseña <b>ClienteArkenas123!</b> o DNI <b>40999999</b>.</p>
     </div>
   );
 }
@@ -1060,7 +1076,7 @@ function ProviderLoginForm({ onLogin, onBack }) {
       />
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
       <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Verificando…" : "Ingresar como proveedor"}</button>
-      <p className="demo">Para probar: usuario <b>catering_demo</b>, contraseña <b>prov123</b>.</p>
+      <p className="demo">Proveedor demo: usuario <b>proveedor_demo</b>, contraseña <b>ProveedorArkenas123!</b>.</p>
       <button className="link back-link" onClick={onBack}>Volver al acceso de clientes</button>
     </div>
   );
@@ -1089,10 +1105,13 @@ function AuthScreen({ onLogin, onProviderLogin }) {
           <ProviderLoginForm onLogin={onProviderLogin} onBack={() => setMode("login")} />
         )}
         {!isProvider && (
-          <p className="prov-switch">
-            ¿Sos uno de nuestros proveedores?{" "}
-            <button className="link" onClick={() => setMode("provider")}>Ingresá acá</button>
-          </p>
+          <>
+            <p className="prov-switch">
+              ¿Sos uno de nuestros proveedores?{" "}
+              <button className="link" onClick={() => setMode("provider")}>Ingresá acá</button>
+            </p>
+            <p className="prov-switch"><a className="link" href="/admin">Panel de administrador</a>{" · "}<a className="link" href="/support">Panel de soporte</a></p>
+          </>
         )}
       </div>
     </div>
@@ -1174,8 +1193,8 @@ function Home({ data, goto }) {
           </div>
           <div className="path">
             <h3>No sé por dónde empezar</h3>
-            <p>Escribile a un administrador y te ayudamos a definir tu evento paso a paso.</p>
-            <button className="btn btn-outline" onClick={() => goto("help")}>Hablar con un administrador</button>
+            <p>Escribile al equipo de soporte y te ayudamos a definir tu evento paso a paso.</p>
+            <button className="btn btn-outline" onClick={() => goto("help")}>Hablar con soporte</button>
           </div>
           <div className="path">
             <h3>Tengo una idea para Arkenas</h3>
@@ -1197,7 +1216,7 @@ function RequestForm({ data, seed, goto }) {
   const base = seed.base;
   const [tipo, setTipo] = useState(base ? base.type : seed.tipo || "");
   const [tema, setTema] = useState(base ? base.theme : "");
-  const [cantidadPersonas, setCantidadPersonas] = useState("");
+  const [cantidadPersonas, setCantidadPersonas] = useState(base?.guests ? String(base.guests) : "");
   const [servicios, setServicios] = useState(() =>
     base ? Object.fromEntries(base.services.map((id) => [id, { obs: "" }])) : {}
   );
@@ -1209,6 +1228,9 @@ function RequestForm({ data, seed, goto }) {
   const [direccionEvento, setDireccionEvento] = useState("");
   const [visita, setVisita] = useState("");
   const [salonId, setSalonId] = useState("");
+  const [montoSena, setMontoSena] = useState("");
+  const [metodoPago, setMetodoPago] = useState("EFECTIVO");
+  const [tarjeta, setTarjeta] = useState({ numero: "", vencimiento: "", codigo: "", titular: "", dni: "", residencia: "" });
   const [salones, setSalones] = useState([]);
   const [salonesBusy, setSalonesBusy] = useState(false);
   const [err, setErr] = useState({});
@@ -1267,12 +1289,14 @@ function RequestForm({ data, seed, goto }) {
     setFotos((f) => f.filter((_, k) => k !== idx));
   };
 
-  const toggleServicio = (id) =>
+  const toggleServicio = (id) => {
     setServicios((s) => {
       const n = { ...s };
       if (n[id]) delete n[id]; else n[id] = { obs: "" };
       return n;
     });
+    setErr((e) => ({ ...e, servicios: undefined }));
+  };
   const setCampo = (id, k, v) => setServicios((s) => ({ ...s, [id]: { ...s[id], [k]: v } }));
 
   const pickFecha = (iso) => {
@@ -1285,12 +1309,26 @@ function RequestForm({ data, seed, goto }) {
     const e = {};
     if (!tipo) e.tipo = "Elegí el tipo de evento.";
     if (!fecha) e.fecha = "Elegí la fecha del evento.";
-    if (cantidadPersonas !== "" && (!Number.isInteger(Number(cantidadPersonas)) || Number(cantidadPersonas) < 1)) e.cantidadPersonas = "La cantidad de personas debe ser un número entero mayor a cero.";
+    if (cantidadPersonas === "" || !Number.isInteger(Number(cantidadPersonas)) || Number(cantidadPersonas) < 1) e.cantidadPersonas = "Ingresá una cantidad de invitados mayor a cero.";
+    if (Object.keys(servicios).length === 0) e.servicios = "Elegí al menos un proveedor o servicio.";
     if (usaSalon && !salonId) e.salonId = "Elegí un salón disponible de Arkenas.";
     if (!usaSalon && !direccionEvento.trim()) e.direccionEvento = "Ingresá la dirección del evento.";
+    if (!usaSalon && fecha && beforeEvent < tomorrow) e.fechaVisitaSalon = "La fecha del evento debe dejar al menos un día futuro disponible para la reunión previa.";
+    else if (!usaSalon && fecha && !visita) e.fechaVisitaSalon = "Elegí una fecha previa para la reunión en la locación.";
+    if (!montoSena || Number(montoSena) <= 0) e.montoSena = "Ingresá un importe de seña mayor a cero.";
+    if (metodoPago === "TARJETA") {
+      const numero = tarjeta.numero.replace(/\D/g, "");
+      if (numero.length < 13 || numero.length > 19) e.tarjetaNumero = "Ingresá un número de tarjeta válido.";
+      if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(tarjeta.vencimiento.trim())) e.tarjetaVencimiento = "Usá el formato MM/AA.";
+      if (!/^\d{3,4}$/.test(tarjeta.codigo.trim())) e.tarjetaCodigo = "Ingresá un código de seguridad válido.";
+      if (tarjeta.titular.trim().length < 3) e.tarjetaTitular = "Ingresá el nombre del titular.";
+      if (!/^\d{7,11}$/.test(tarjeta.dni.trim())) e.tarjetaDni = "Ingresá el DNI/CUIT del titular, solo números.";
+      if (tarjeta.residencia.trim().length < 5) e.tarjetaResidencia = "Ingresá la residencia/domicilio del titular.";
+    }
     setErr(e);
     if (Object.keys(e).length) {
-      const el = document.getElementById(e.tipo ? "campo-tipo" : e.fecha ? "campo-fecha" : "cantidad-personas");
+      const targetId = e.tipo ? "campo-tipo" : e.fecha ? "campo-fecha" : e.cantidadPersonas ? "cantidad-personas" : e.servicios ? "campo-servicios" : (e.montoSena || e.tarjetaNumero || e.tarjetaVencimiento || e.tarjetaCodigo || e.tarjetaTitular || e.tarjetaDni || e.tarjetaResidencia) ? "campo-pago" : "campo-fecha";
+      const el = document.getElementById(targetId);
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
@@ -1312,9 +1350,11 @@ function RequestForm({ data, seed, goto }) {
         direccionEvento: usaSalon ? null : direccionEvento.trim(),
         fechaVisitaSalon: !usaSalon && visita ? visita : null,
         catalogoBaseId: base ? base.id : null,
+        montoSena: Number(montoSena),
+        metodoPago,
       };
       await api.submitRequest(payload);
-      setSent({ tipo, fecha });
+      setSent({ tipo, fecha, montoSena: Number(montoSena), metodoPago });
     } catch (x) {
       setErr((current) => ({
         ...current,
@@ -1332,7 +1372,7 @@ function RequestForm({ data, seed, goto }) {
         <div className="tick" aria-hidden="true">✓</div>
         <h1 className="page-title">Solicitud enviada</h1>
         <p className="sec-sub center">
-          Recibimos tu solicitud de {t ? t.name.toLowerCase() : "evento"} para el {fmtDate(sent.fecha)}. Un administrador la va a revisar y se comunica con vos.
+          Recibimos tu solicitud de {t ? t.name.toLowerCase() : "evento"} para el {fmtDate(sent.fecha)} y registramos la seña de {money(sent.montoSena)} por {sent.metodoPago === "TARJETA" ? "tarjeta" : "efectivo"}. El equipo de Arkenas la va a revisar y se comunica con vos.
         </p>
         <div className="row center">
           <button className="btn btn-primary" onClick={() => goto("home")}>Volver al inicio</button>
@@ -1345,7 +1385,7 @@ function RequestForm({ data, seed, goto }) {
   return (
     <div className="wrap narrow">
       <h1 className="page-title">Contanos tu idea</h1>
-      <p className="sec-sub">Completá lo que ya tengas pensado. Solo el tipo de evento y la fecha son obligatorios.</p>
+      <p className="sec-sub">Completá los datos del evento. El tipo, la cantidad de invitados, al menos un proveedor, la fecha y la locación son obligatorios.</p>
 
       {base && (
         <div className="base-banner">
@@ -1397,7 +1437,7 @@ function RequestForm({ data, seed, goto }) {
       </section>
 
       <section className="fblock">
-        <h2>Cantidad de personas</h2>
+        <h2>Cantidad de personas <span className="req">Obligatorio</span></h2>
         <p className="hint">Indicá aproximadamente cuántas personas asistirán al evento.</p>
 
         <div className="field">
@@ -1409,14 +1449,14 @@ function RequestForm({ data, seed, goto }) {
             min="1"
             placeholder="Ej: 80"
             value={cantidadPersonas}
-            onChange={(e) => setCantidadPersonas(e.target.value)}
+            onChange={(e) => { setCantidadPersonas(e.target.value); setErr((e0) => ({ ...e0, cantidadPersonas: undefined })); }}
           />
           {err.cantidadPersonas && <p className="msg-err" role="alert">{err.cantidadPersonas}</p>}
         </div>
       </section>
 
-      <section className="fblock">
-        <h2>Servicios</h2>
+      <section className="fblock" id="campo-servicios">
+        <h2>Servicios <span className="req">Obligatorio</span></h2>
         <p className="hint">Elegí uno o más de nuestros proveedores e indicá tus observaciones.</p>
         <div className="svc-list">
           {data.providers.filter((p) => p.cuit).map((p) => {
@@ -1442,6 +1482,7 @@ function RequestForm({ data, seed, goto }) {
             );
           })}
         </div>
+        {err.servicios && <p className="msg-err" role="alert">{err.servicios}</p>}
         <div style={{ marginTop: "1.2rem" }}>
           <Switch checked={fotografia} onChange={setFotografia} label="Quiero servicio de fotografía" desc="Cubrimos el evento con fotos profesionales." />
         </div>
@@ -1497,18 +1538,45 @@ function RequestForm({ data, seed, goto }) {
             {!fecha ? (
               <p className="notice">Primero elegí la fecha del evento y después vas a poder elegir el día de la visita.</p>
             ) : beforeEvent < tomorrow ? (
-              <p className="notice">Tu evento es muy pronto para agendar una visita previa. Escribinos desde Ayuda y lo coordinamos.</p>
+              <><p className="notice">Tu evento es muy pronto para agendar una visita previa. Elegí una fecha posterior o usá un salón de Arkenas.</p>{err.fechaVisitaSalon && <p className="msg-err" role="alert">{err.fechaVisitaSalon}</p>}</>
             ) : (
               <>
                 <p className="hint">Día para visitar su salón (antes del {fmtDate(fecha)}).</p>
-                <Calendar value={visita} onChange={setVisita} unavailable={unavailable} minISO={tomorrow} maxISO={beforeEvent} />
+                <Calendar value={visita} onChange={(iso) => { setVisita(iso); setErr((e0) => ({ ...e0, fechaVisitaSalon: undefined })); }} unavailable={unavailable} minISO={tomorrow} maxISO={beforeEvent} />
                 {visita && <p className="picked">Visita el {fmtDate(visita)}.</p>}
+                {err.fechaVisitaSalon && <p className="msg-err" role="alert">{err.fechaVisitaSalon}</p>}
               </>
             )}
           </div>
         )}
       </section>
 
+      <section className="fblock" id="campo-pago">
+        <h2>Seña del evento <span className="req">Obligatorio</span></h2>
+        <p className="hint">Registrá el pago inicial para confirmar la solicitud. En esta versión académica el pago es simulado: los datos sensibles de la tarjeta se validan en el navegador y no se guardan en la base de datos.</p>
+        <div className="field">
+          <label htmlFor="monto-sena">Importe de la seña</label>
+          <input id="monto-sena" className={`input${err.montoSena ? " err" : ""}`} type="number" min="0.01" step="0.01" value={montoSena} onChange={(e) => { setMontoSena(e.target.value); setErr((e0) => ({ ...e0, montoSena: undefined })); }} placeholder="Ej: 150000" />
+          {err.montoSena && <p className="msg-err" role="alert">{err.montoSena}</p>}
+        </div>
+        <div className="field">
+          <label htmlFor="metodo-pago">Medio de pago</label>
+          <select id="metodo-pago" className="input" value={metodoPago} onChange={(e) => setMetodoPago(e.target.value)}>
+            <option value="EFECTIVO">Efectivo</option>
+            <option value="TARJETA">Tarjeta</option>
+          </select>
+        </div>
+        {metodoPago === "TARJETA" && <div className="grid-2">
+          <div className="field"><label>Número de tarjeta</label><input className={`input${err.tarjetaNumero ? " err" : ""}`} inputMode="numeric" autoComplete="cc-number" value={tarjeta.numero} onChange={(e) => setTarjeta((t) => ({ ...t, numero: e.target.value }))} placeholder="0000 0000 0000 0000" />{err.tarjetaNumero && <p className="msg-err" role="alert">{err.tarjetaNumero}</p>}</div>
+          <div className="field"><label>Vencimiento</label><input className={`input${err.tarjetaVencimiento ? " err" : ""}`} autoComplete="cc-exp" value={tarjeta.vencimiento} onChange={(e) => setTarjeta((t) => ({ ...t, vencimiento: e.target.value }))} placeholder="MM/AA" />{err.tarjetaVencimiento && <p className="msg-err" role="alert">{err.tarjetaVencimiento}</p>}</div>
+          <div className="field"><label>Código de seguridad</label><input className={`input${err.tarjetaCodigo ? " err" : ""}`} type="password" inputMode="numeric" autoComplete="cc-csc" value={tarjeta.codigo} onChange={(e) => setTarjeta((t) => ({ ...t, codigo: e.target.value }))} placeholder="CVV" />{err.tarjetaCodigo && <p className="msg-err" role="alert">{err.tarjetaCodigo}</p>}</div>
+          <div className="field"><label>Nombre del titular</label><input className={`input${err.tarjetaTitular ? " err" : ""}`} autoComplete="cc-name" value={tarjeta.titular} onChange={(e) => setTarjeta((t) => ({ ...t, titular: e.target.value }))} />{err.tarjetaTitular && <p className="msg-err" role="alert">{err.tarjetaTitular}</p>}</div>
+          <div className="field"><label>DNI/CUIT del titular</label><input className={`input${err.tarjetaDni ? " err" : ""}`} inputMode="numeric" value={tarjeta.dni} onChange={(e) => setTarjeta((t) => ({ ...t, dni: e.target.value }))} />{err.tarjetaDni && <p className="msg-err" role="alert">{err.tarjetaDni}</p>}</div>
+          <div className="field"><label>Residencia / domicilio</label><input className={`input${err.tarjetaResidencia ? " err" : ""}`} autoComplete="street-address" value={tarjeta.residencia} onChange={(e) => setTarjeta((t) => ({ ...t, residencia: e.target.value }))} />{err.tarjetaResidencia && <p className="msg-err" role="alert">{err.tarjetaResidencia}</p>}</div>
+        </div>}
+      </section>
+
+      {err.general && <p className="msg-err" role="alert">{err.general}</p>}
       <div className="submit-bar">
         <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? "Enviando…" : "Enviar solicitud"}</button>
       </div>
@@ -1581,6 +1649,7 @@ function MyEventsPage({ data }) {
     setNotice("");
     try {
       if (!editForm.fechaEvento) throw { message: "Elegí la fecha del evento." };
+      if (Object.keys(editForm.servicios || {}).length === 0) throw { message: "Elegí al menos un proveedor o servicio." };
       if (!editForm.usaSalonArkenas && (!editForm.direccionEvento.trim() || !editForm.fechaVisitaSalon)) throw { message: "Completá la dirección y la fecha de la reunión previa." };
       if (editForm.usaSalonArkenas && !editForm.salonId) throw { message: "Elegí un salón disponible." };
       await api.updateEvent(editing.id, editForm);
@@ -1735,18 +1804,43 @@ function AccountPage({ onDeleted }) {
   const [account, setAccount] = useState(null);
   const [permission, setPermission] = useState(null);
   const [busy, setBusy] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [ok, setOk] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({ nombre: "", correo: "", telefono: "", passwordActual: "", passwordNueva: "" });
 
   const load = async () => {
     setBusy(true);
     try {
       const [a, p] = await Promise.all([api.getAccount(), api.canDeleteAccount()]);
-      setAccount(a); setPermission(p); setMsg("");
+      setAccount(a);
+      setPermission(p);
+      setForm({ nombre: a.nombre, correo: a.correo, telefono: a.telefono || "", passwordActual: "", passwordNueva: "" });
+      setMsg("");
     } catch (x) { setMsg(x.message || "No pudimos cargar tu cuenta."); }
     finally { setBusy(false); }
   };
   useEffect(() => { load(); }, []);
+
+  const save = async () => {
+    setSaving(true); setMsg(""); setOk("");
+    try {
+      const updated = await api.updateAccount({
+        nombre: form.nombre.trim(),
+        correo: form.correo.trim(),
+        telefono: form.telefono.trim(),
+        passwordActual: form.passwordNueva ? form.passwordActual : null,
+        passwordNueva: form.passwordNueva || null,
+      });
+      setAccount((a) => ({ ...a, ...updated }));
+      setForm((f) => ({ ...f, passwordActual: "", passwordNueva: "" }));
+      setEditing(false);
+      setOk("Datos actualizados correctamente.");
+    } catch (x) { setMsg(x.message || "No pudimos guardar los cambios."); }
+    finally { setSaving(false); }
+  };
 
   const remove = async () => {
     try {
@@ -1756,8 +1850,44 @@ function AccountPage({ onDeleted }) {
   };
 
   if (busy && !account) return <div className="loading">Cargando tu cuenta…</div>;
-  return <div className="wrap narrow"><h1 className="page-title">Mi cuenta</h1><p className="sec-sub">Consultá tus datos y gestioná tu cuenta.</p>{msg && <p className="msg-err" role="alert">{msg}</p>}{account && <section className="fblock"><dl className="detail"><div><dt>Nombre</dt><dd>{account.nombre}</dd></div><div><dt>DNI/CUIT</dt><dd>{account.dni}</dd></div><div><dt>Correo</dt><dd>{account.correo}</dd></div><div><dt>Teléfono</dt><dd>{account.telefono || "—"}</dd></div><div><dt>Alta</dt><dd>{fmtDate(account.fechaAlta)}</dd></div><div><dt>Contraseña</dt><dd>••••••••</dd></div></dl><div className="danger-box"><h2>Eliminar cuenta</h2>{permission?.canDelete ? <p>Podés solicitar la eliminación de tu cuenta. Antes de completar la baja se te pedirá confirmación.</p> : <p>{permission?.reason}</p>}<button className="btn btn-outline" disabled={!permission?.canDelete} onClick={() => setConfirming(true)}>Eliminar cuenta de usuario</button></div></section>}{confirming && <Modal onClose={() => setConfirming(false)} label="Confirmar eliminación de cuenta"><div className="modal-body"><h2>¿Querés eliminar tu cuenta?</h2><p>Esta acción eliminará tu cuenta y los datos asociados gestionados por el sistema. No se puede deshacer.</p><div className="row"><button className="btn btn-primary" onClick={remove}>Sí, quiero eliminar mi cuenta</button><button className="btn btn-outline" onClick={() => setConfirming(false)}>No, quiero mantener mi cuenta</button></div></div></Modal>}</div>;
+  return (
+    <div className="wrap narrow">
+      <h1 className="page-title">Mi cuenta</h1>
+      <p className="sec-sub">Consultá y modificá tus datos personales.</p>
+      {msg && <p className="msg-err" role="alert">{msg}</p>}
+      {ok && <p className="ok-text" role="status">{ok}</p>}
+      {account && <section className="fblock">
+        {!editing ? <>
+          <dl className="detail">
+            <div><dt>Nombre</dt><dd>{account.nombre}</dd></div>
+            <div><dt>DNI/CUIT</dt><dd>{account.dni}</dd></div>
+            <div><dt>Correo</dt><dd>{account.correo}</dd></div>
+            <div><dt>Teléfono</dt><dd>{account.telefono || "—"}</dd></div>
+            <div><dt>Alta</dt><dd>{fmtDate(account.fechaAlta)}</dd></div>
+            <div><dt>Contraseña</dt><dd>••••••••</dd></div>
+          </dl>
+          <button className="btn btn-outline" onClick={() => { setEditing(true); setOk(""); }}>Modificar datos</button>
+        </> : <>
+          <div className="field"><label>Nombre</label><input className="input" value={form.nombre} onChange={(e) => setForm((f) => ({ ...f, nombre: e.target.value }))} /></div>
+          <div className="field"><label>DNI/CUIT</label><input className="input" value={account.dni} disabled /></div>
+          <div className="field"><label>Correo</label><input className="input" type="email" value={form.correo} onChange={(e) => setForm((f) => ({ ...f, correo: e.target.value }))} /></div>
+          <div className="field"><label>Teléfono</label><input className="input" value={form.telefono} onChange={(e) => setForm((f) => ({ ...f, telefono: e.target.value }))} /></div>
+          <p className="hint">Para cambiar la contraseña, completá los dos campos siguientes. Si no querés cambiarla, dejalos vacíos.</p>
+          <div className="field"><label>Contraseña actual</label><input className="input" type="password" value={form.passwordActual} onChange={(e) => setForm((f) => ({ ...f, passwordActual: e.target.value }))} /></div>
+          <div className="field"><label>Nueva contraseña</label><input className="input" type="password" value={form.passwordNueva} onChange={(e) => setForm((f) => ({ ...f, passwordNueva: e.target.value }))} /></div>
+          <div className="row"><button className="btn btn-primary" onClick={save} disabled={saving}>{saving ? "Guardando…" : "Guardar cambios"}</button><button className="btn btn-outline" onClick={() => { setEditing(false); setMsg(""); }}>Cancelar</button></div>
+        </>}
+        <div className="danger-box">
+          <h2>Eliminar cuenta</h2>
+          {permission?.canDelete ? <p>Podés solicitar la eliminación de tu cuenta. Antes de completar la baja se te pedirá confirmación.</p> : <p>{permission?.reason}</p>}
+          <button className="btn btn-outline" disabled={!permission?.canDelete} onClick={() => setConfirming(true)}>Eliminar cuenta de usuario</button>
+        </div>
+      </section>}
+      {confirming && <Modal onClose={() => setConfirming(false)} label="Confirmar eliminación de cuenta"><div className="modal-body"><h2>¿Querés eliminar tu cuenta?</h2><p>Esta acción eliminará tu cuenta y los datos asociados gestionados por el sistema. No se puede deshacer.</p><div className="row"><button className="btn btn-primary" onClick={remove}>Sí, quiero eliminar mi cuenta</button><button className="btn btn-outline" onClick={() => setConfirming(false)}>No, quiero mantener mi cuenta</button></div></div></Modal>}
+    </div>
+  );
 }
+
 
 /* ============================ PROVEEDORES Y COMENTARIOS ============================ */
 
@@ -1908,9 +2038,13 @@ function GeneralReviewForm({ user, providers, onPost }) {
 /* ============================ PANEL DE PROVEEDOR ============================ */
 
 function ProviderDashboard({ providerAcc, data, onUpdate }) {
-  const provider = data.providers.find((p) => p.id === providerAcc.providerId);
-  const [desc, setDesc] = useState(provider.desc);
-  const [works, setWorks] = useState(provider.works);
+  const provider = data.providers.find((p) => p.id === providerAcc.providerId) || { id: providerAcc.providerId, name: providerAcc.name, category: providerAcc.category || "", desc: providerAcc.desc || "", works: [] };
+  const [name, setName] = useState(providerAcc.name || provider.name || "");
+  const [category, setCategory] = useState(providerAcc.category || provider.category || "");
+  const [correo, setCorreo] = useState(providerAcc.correo || "");
+  const [stockInicial, setStockInicial] = useState(providerAcc.stockInicial ?? 0);
+  const [desc, setDesc] = useState(providerAcc.desc || provider.desc || "");
+  const [works, setWorks] = useState(provider.works || []);
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
   const [uploadMsg, setUploadMsg] = useState("");
@@ -1932,7 +2066,7 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
     }
     setWorks((current) => [...current, ...accepted.map((f) => ({ title: f.name.replace(/\.[^.]+$/, ""), note: "Nuevo trabajo", img: URL.createObjectURL(f), blob: true, file: f }))]);
     setOk(false);
-    if (msgs.length) setUploadMsg(msgs.join(" ")); else setUploadMsg("");
+    setUploadMsg(msgs.join(" "));
     if (fileRef.current) fileRef.current.value = "";
   };
   const removeWork = (idx) => {
@@ -1941,13 +2075,24 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
   };
 
   const save = async () => {
+    if (name.trim().length < 2 || category.trim().length < 2 || Number(stockInicial) < 0) {
+      setUploadMsg("Completá nombre, categoría y una disponibilidad/stock válido.");
+      return;
+    }
     setBusy(true);
     try {
-      const response = await api.updateProviderProfile(provider.id, { desc: desc.trim(), works });
+      const response = await api.updateProviderProfile(provider.id, {
+        name: name.trim(), category: category.trim(), correo: correo.trim(), stockInicial: Number(stockInicial), desc: desc.trim(), works,
+      });
       works.filter((w) => w.blob).forEach((w) => URL.revokeObjectURL(w.img));
       const savedWorks = (response.works || works).map((w) => ({ ...w, blob: false, file: undefined }));
       setWorks(savedWorks);
-      onUpdate(provider.id, { desc: desc.trim(), works: savedWorks });
+      setName(response.name || name.trim());
+      setCategory(response.category || category.trim());
+      setCorreo(response.correo ?? correo.trim());
+      setStockInicial(response.stockInicial ?? Number(stockInicial));
+      setDesc(response.desc ?? desc.trim());
+      onUpdate(provider.id, { name: response.name || name.trim(), category: response.category || category.trim(), desc: response.desc ?? desc.trim(), works: savedWorks });
       setOk(true);
       setUploadMsg("");
     } catch (x) {
@@ -1960,8 +2105,16 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
 
   return (
     <div className="wrap narrow">
-      <h1 className="page-title">Tu perfil, {provider.name}</h1>
-      <p className="sec-sub">Actualizá tu descripción y las fotos que ven los clientes en la sección de Proveedores.</p>
+      <h1 className="page-title">Tu perfil, {name || provider.name}</h1>
+      <p className="sec-sub">Actualizá tus datos, disponibilidad, descripción y las fotos que ven los clientes.</p>
+
+      <section className="fblock">
+        <h2>Datos del proveedor</h2>
+        <div className="field"><label>Nombre comercial</label><input className="input" value={name} onChange={(e) => { setName(e.target.value); setOk(false); }} /></div>
+        <div className="field"><label>Categoría / servicio</label><input className="input" value={category} onChange={(e) => { setCategory(e.target.value); setOk(false); }} /></div>
+        <div className="field"><label>Correo</label><input className="input" type="email" value={correo} onChange={(e) => { setCorreo(e.target.value); setOk(false); }} /></div>
+        <div className="field"><label>Stock / disponibilidad</label><input className="input" type="number" min="0" value={stockInicial} onChange={(e) => { setStockInicial(e.target.value); setOk(false); }} /></div>
+      </section>
 
       <section className="fblock">
         <h2>Descripción</h2>
@@ -1971,7 +2124,7 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
 
       <section className="fblock">
         <h2>Fotos de tus trabajos <span className="req">Hasta {MAX_FOTOS}</span></h2>
-        <p className="hint">Estas son las fotos que se muestran en tu tarjeta de la página.</p>
+        <p className="hint">Estas son las fotos que se muestran en tu página de promoción.</p>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => addPhotos(e.target.files)} />
         <button className="drop" onClick={() => fileRef.current && fileRef.current.click()} disabled={works.length >= MAX_FOTOS}>
           <strong>Agregar fotos</strong>
@@ -1999,7 +2152,8 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
   );
 }
 
-/* ============================ AYUDA / CHAT CON ADMINISTRADORES ============================ */
+
+/* ============================ AYUDA / CHAT CON SOPORTE ============================ */
 
 const SUGGESTIONS = [
   "Quiero organizar un casamiento y no sé por dónde empezar.",
@@ -2016,22 +2170,33 @@ function HelpPage({ goto }) {
 
   useEffect(() => {
     let alive = true;
-    api.getSupportChat()
-      .then((chat) => {
+    let firstLoad = true;
+
+    const refreshChat = async () => {
+      try {
+        const chat = await api.getSupportChat();
         if (!alive) return;
         const loaded = (chat.messages || []).map((m) => ({
           id: m.id,
           from: m.from === "me" ? "me" : "admin",
           text: m.text,
         }));
-        setMsgs(loaded.length ? loaded : [
-          { id: 0, from: "admin", text: "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos a armarlo." },
-        ]);
-      })
-      .catch(() => {
-        if (alive) setMsgs([{ id: 0, from: "admin", text: "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos a armarlo." }]);
-      });
-    return () => { alive = false; };
+        if (loaded.length) setMsgs(loaded);
+        else if (firstLoad) {
+          setMsgs([{ id: 0, from: "admin", text: "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos a armarlo." }]);
+        }
+      } catch {
+        if (alive && firstLoad) {
+          setMsgs([{ id: 0, from: "admin", text: "¡Hola! Somos el equipo de Arkenas. Contanos qué querés festejar, cuántas personas serían y para cuándo, y te ayudamos a armarlo." }]);
+        }
+      } finally {
+        firstLoad = false;
+      }
+    };
+
+    refreshChat();
+    const timer = window.setInterval(refreshChat, 5000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
   useEffect(() => {
@@ -2043,19 +2208,24 @@ function HelpPage({ goto }) {
     if (!t || busy) return;
     setText(""); setBusy(true);
     setMsgs((m) => [...m, { id: Date.now(), from: "me", text: t }]);
-    await api.sendConsulta(t);
-    if (!asked) {
-      setMsgs((m) => [...m, { id: Date.now() + 1, from: "sys", text: "Recibimos tu consulta. Un administrador te responde por este medio." }]);
-      setAsked(true);
+    try {
+      await api.sendConsulta(t);
+      if (!asked) {
+        setMsgs((m) => [...m, { id: Date.now() + 1, from: "sys", text: "Recibimos tu consulta. Soporte te responde por este medio." }]);
+        setAsked(true);
+      }
+    } catch (x) {
+      setMsgs((m) => [...m, { id: Date.now() + 2, from: "sys", text: x?.message || "No pudimos enviar la consulta. Intentá nuevamente." }]);
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   return (
     <div className="wrap help">
       <div>
         <h1 className="page-title">¿No tenés una idea? Te ayudamos</h1>
-        <p className="sec-sub">Escribile a nuestros administradores. Te orientan con la temática, los servicios y el presupuesto, sin compromiso.</p>
+        <p className="sec-sub">Escribile a nuestro equipo de soporte. Te orienta con la temática, los servicios y el presupuesto, sin compromiso.</p>
         <p className="hint" style={{ marginTop: "1.6rem" }}>Podés empezar con alguna de estas:</p>
         <div className="chips col">
           {SUGGESTIONS.map((s) => (<button key={s} className="chip" onClick={() => send(s)}>{s}</button>))}
@@ -2365,6 +2535,7 @@ const CSS = `
 
 /* Formularios */
 .ark .field{margin-top:1rem}
+.ark .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 1rem}
 .ark .field label{display:block;font-weight:600;margin-bottom:.35rem}
 .ark .input-wrap{position:relative}
 .ark .input{width:100%;padding:.8rem 1rem;border:1.5px solid var(--linea);border-radius:12px;background:#fff;font:inherit;color:inherit}

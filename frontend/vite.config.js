@@ -12,6 +12,7 @@ export default defineConfig({
       input: {
         main: resolve(rootDir, 'index.html'),
         admin: resolve(rootDir, 'admin.html'),
+        support: resolve(rootDir, 'support.html'),
       },
     },
   },

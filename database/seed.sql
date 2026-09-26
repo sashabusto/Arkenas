@@ -126,6 +126,26 @@ INSERT IGNORE INTO Evento_Proveedor (FechaRealizacion, Observaciones, IDEvento, 
 (DATE_ADD(CURDATE(),INTERVAL 30 DAY),'Pista cálida, ceremonia con micrófonos inalámbricos.',100,40123456,20222222223),
 (DATE_ADD(CURDATE(),INTERVAL 30 DAY),'Arco floral en ceremonia y centros de mesa.',100,40123456,20333333334);
 
+/* ------------------------- CUENTAS DE PRUEBA -------------------------
+   Estas cuentas son exclusivamente para la demo funcional del proyecto.
+   En una instalación real, deshabilitarlas o cambiar sus contraseñas.
+*/
+INSERT INTO Usuario (DNIoCUIT, Correo, Contrasena, Nombre, Telefono, Activo) VALUES
+(40999999,'cliente.demo@arkenas.local','scrypt$16384$8$1$a7ce4435ee13e831380c3508a3709373$bc1eae1b2d6d2c8eb2ae340f0fd57cf0478b952dcee3944bd0f42d36e7e932fc715546486f968826e4ed3991e9861cccb9a2830b708b738924659106707ed79a','Cliente Demo Arkenas','11 4999-9999',1)
+ON DUPLICATE KEY UPDATE Correo=VALUES(Correo),Contrasena=VALUES(Contrasena),Nombre=VALUES(Nombre),Telefono=VALUES(Telefono),Activo=1;
+
+INSERT INTO Proveedor (CUIT, StockInicial, DescProducto, Nombre, Categoria, Correo, UsuarioLogin, Contrasena, Tint, ObsHint, Activo) VALUES
+(20999999999,25,'Proveedor creado para pruebas funcionales.','Proveedor Demo Arkenas','Servicio de prueba','proveedor.demo@arkenas.local','proveedor_demo','scrypt$16384$8$1$6d1cd5b7684c062b99193263652eca95$a7413fbbd4278ec0b328d06fdd22043c50c8f573fcf7a8831fb88bbe86de886c0965d606fd251ee95bd2bcdd1ada4d80c2ad3f844a49512aeac82f6d0da5c4c4','#5B37A0','Indicá observaciones para el proveedor demo.',1)
+ON DUPLICATE KEY UPDATE StockInicial=VALUES(StockInicial),DescProducto=VALUES(DescProducto),Nombre=VALUES(Nombre),Categoria=VALUES(Categoria),Correo=VALUES(Correo),UsuarioLogin=VALUES(UsuarioLogin),Contrasena=VALUES(Contrasena),Tint=VALUES(Tint),ObsHint=VALUES(ObsHint),Activo=1;
+
+INSERT INTO Administrador (DNI, Correo, Contrasena, Nombre, Activo) VALUES
+(30999999,'admin.demo@arkenas.local','scrypt$16384$8$1$0a94e7ace475dd5dc91d013ff3c6011c$be3c4089c2a73df7d5f65f26923affca4fd35598ee47c54fd5e3d006eab43abe2f78238cef8661e3e86516d644a875a83e2376112c74fcd9dbf4dc1a356279c9','Administrador Demo Arkenas',1)
+ON DUPLICATE KEY UPDATE DNI=VALUES(DNI),Contrasena=VALUES(Contrasena),Nombre=VALUES(Nombre),Activo=1;
+
+INSERT INTO Soporte (DNI, Correo, Contrasena, Nombre, Activo) VALUES
+(31999999,'soporte.demo@arkenas.local','scrypt$16384$8$1$373808b7a4038cecc4f1a239ae21ec2a$c915ba0d1a20917cccca1d73e81f21de49cf8f09ad433f47645c0323b480bbe413b7eec277d391ee947de546c0b66049a242d5b51681fa562485016eb60e6d2c','Soporte Demo Arkenas',1)
+ON DUPLICATE KEY UPDATE DNI=VALUES(DNI),Contrasena=VALUES(Contrasena),Nombre=VALUES(Nombre),Activo=1;
+
 /* --------------------------- VERIFICACIÓN --------------------------- */
 SELECT Codigo, Nombre, Imagen FROM TipoEvento ORDER BY Orden;
 SELECT IDCatalogo, Nombre, Imagen FROM CatalogoEvento ORDER BY Orden;

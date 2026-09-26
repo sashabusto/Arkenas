@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arkenas · Soporte al cliente</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#241a38;background:#fbf9fd}body{margin:0}.wrap{max-width:980px;margin:auto;padding:32px 20px}header{background:#1b1030;color:#fff;padding:18px 20px}.brand{font-weight:800}.card{background:#fff;border:1px solid #e3d9f0;border-radius:16px;padding:18px;margin-bottom:16px}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}input,button{font:inherit}input{width:100%;padding:10px;border:1px solid #d8cee5;border-radius:10px;box-sizing:border-box;margin:.35rem 0 1rem}button,a.btn{border:0;border-radius:10px;padding:10px 14px;background:#5b37a0;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}button.secondary,a.btn.secondary{background:#eee8f5;color:#3a2266}.muted{color:#6a5e80}.error{color:#c7283f}.pill{display:inline-block;padding:4px 8px;border-radius:999px;background:#f3edfa;color:#3a2266;font-size:.8rem}.msg{padding:8px 10px;border-radius:10px;background:#f7f2fb;margin:7px 0}.msg.support{background:#eee7f8}.chat{border-top:1px solid #eee8f5;padding-top:14px;margin-top:14px}
+  </style>
+</head>
+<body>
+<header><div class="wrap" style="padding:0"><span class="brand">Arkenas · Soporte al Cliente</span></div></header>
+<main class="wrap">
+  <section id="login" class="card" style="max-width:480px;margin:50px auto">
+    <h1>Ingresar a soporte</h1><p class="muted">Respondé las consultas privadas de los clientes.</p>
+    <input id="user" placeholder="Correo o DNI de soporte" value="soporte.demo@arkenas.local" autocomplete="username">
+    <input id="pass" type="password" placeholder="Contraseña" autocomplete="current-password">
+    <button onclick="login()">Ingresar</button>
+    <p class="muted">Demo: <b>soporte.demo@arkenas.local</b> / <b>SoporteArkenas123!</b></p>
+    <p id="loginMsg" class="error"></p>
+    <a class="btn secondary" href="/">Volver al sitio</a>
+  </section>
+  <section id="panel" style="display:none">
+    <div class="row between"><div><h1>Consultas de clientes</h1><p class="muted">Los chats sin actividad se cierran automáticamente luego de 10 minutos.</p></div><button class="secondary" onclick="logout()">Cerrar sesión</button></div>
+    <div class="card"><div id="support">Cargando…</div></div>
+  </section>
+</main>
+<script>
+let token=localStorage.getItem('arkenas_support_token')||'';const $=id=>document.getElementById(id);
+async function api(path,options={}){const h=new Headers(options.headers||{});if(token)h.set('Authorization','Bearer '+token);if(options.body&&!h.has('Content-Type'))h.set('Content-Type','application/json');const r=await fetch(path,{...options,headers:h});const d=await r.json().catch(()=>({}));if(!r.ok)throw d.error||{message:'Error'};return d}
+async function login(){try{const d=await api('/api/soporte/login',{method:'POST',body:JSON.stringify({usuario:$('user').value,password:$('pass').value})});token=d.token;localStorage.setItem('arkenas_support_token',token);$('login').style.display='none';$('panel').style.display='block';await loadSupport()}catch(e){$('loginMsg').textContent=e.message||'No se pudo iniciar sesión'}}
+function logout(){localStorage.removeItem('arkenas_support_token');location.reload()}
+async function loadSupport(){try{const d=await api('/api/soporte/panel');$('support').innerHTML=`<p><span class="pill">${d.activeCount} sesiones activas</span></p>`+(d.chats.length?d.chats.map(c=>`<div class="chat"><b>${esc(c.usuario.nombre)}</b><div class="muted">${esc(c.usuario.correo)}</div><div>${c.messages.map(m=>`<div class="msg ${m.from==='SOPORTE'?'support':''}"><b>${m.from==='CLIENTE'?'Cliente':'Soporte'}:</b> ${esc(m.text)}</div>`).join('')}</div><input id="chat-${c.id}" placeholder="Escribí tu respuesta"><div class="row"><button onclick="reply(${c.id})">Responder</button><button class="secondary" onclick="closeChat(${c.id})">Finalizar consulta</button></div></div>`).join(''):'<p class="muted">No hay consultas activas.</p>')}catch(e){$('support').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
+async function reply(id){const el=$('chat-'+id);if(!el.value.trim())return;try{await api('/api/soporte/'+id+'/mensajes',{method:'POST',body:JSON.stringify({mensaje:el.value.trim()})});await loadSupport()}catch(e){alert(e.message||'No se pudo responder.')}}
+async function closeChat(id){if(!confirm('¿Finalizar esta consulta?'))return;try{await api('/api/soporte/'+id+'/cerrar',{method:'POST'});await loadSupport()}catch(e){alert(e.message||'No se pudo cerrar el chat.')}}
+function esc(s){return String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))}
+if(token){$('login').style.display='none';$('panel').style.display='block';loadSupport().catch(()=>logout())}
+setInterval(()=>{if(token)loadSupport()},30000);
+</script>
+</body>
+</html>

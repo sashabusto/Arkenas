@@ -111,6 +111,10 @@ app.get("/admin", (_req, res) => {
   res.sendFile(path.join(dist, "admin.html"));
 });
 
+app.get("/support", (_req, res) => {
+  res.sendFile(path.join(dist, "support.html"));
+});
+
 app.get(/.*/, (req, res) => {
 <<<<<<< HEAD
   if (req.path.startsWith("/api/") || req.path.startsWith("/uploads/")) {

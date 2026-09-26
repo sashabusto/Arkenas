@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import UPLOAD_DIR, MAX_EVENT_PHOTOS, MAX_PROVIDER_PHOTOS, MAX_UPLOAD_MB
+from .config import UPLOAD_DIR, MAX_EVENT_PHOTOS, MAX_PROVIDER_PHOTOS, MAX_UPLOAD_MB, CREATE_DEMO_ACCOUNTS
 from .db import db_conn
 from .email_service import send_management_email
 from .security import create_token, current_identity, hash_password, require_role, verify_password
@@ -74,6 +74,12 @@ def get_admin(identity):
     return int(identity["sub"])
 
 
+def get_support(identity):
+    if identity.get("role") != "support":
+        api_error("Esta operación requiere una cuenta de soporte.", 403)
+    return int(identity["sub"])
+
+
 def close_stale_chats(conn=None):
     own = conn is None
     if own:
@@ -93,11 +99,17 @@ def close_stale_chats(conn=None):
         raise
 
 
+DEMO_ADMIN_HASH = "scrypt$16384$8$1$0a94e7ace475dd5dc91d013ff3c6011c$be3c4089c2a73df7d5f65f26923affca4fd35598ee47c54fd5e3d006eab43abe2f78238cef8661e3e86516d644a875a83e2376112c74fcd9dbf4dc1a356279c9"
+DEMO_PROVIDER_HASH = "scrypt$16384$8$1$6d1cd5b7684c062b99193263652eca95$a7413fbbd4278ec0b328d06fdd22043c50c8f573fcf7a8831fb88bbe86de886c0965d606fd251ee95bd2bcdd1ada4d80c2ad3f844a49512aeac82f6d0da5c4c4"
+DEMO_CLIENT_HASH = "scrypt$16384$8$1$a7ce4435ee13e831380c3508a3709373$bc1eae1b2d6d2c8eb2ae340f0fd57cf0478b952dcee3944bd0f42d36e7e932fc715546486f968826e4ed3991e9861cccb9a2830b708b738924659106707ed79a"
+DEMO_SUPPORT_HASH = "scrypt$16384$8$1$373808b7a4038cecc4f1a239ae21ec2a$c915ba0d1a20917cccca1d73e81f21de49cf8f09ad433f47645c0323b480bbe413b7eec277d391ee947de546c0b66049a242d5b51681fa562485016eb60e6d2c"
+
+
 def ensure_runtime_schema():
-    # Runtime-safe migration for deployments where schema.sql was executed before
-    # the deposit-payment feature was added. No existing data is altered.
+    # Migraciones idempotentes para bases instaladas con versiones anteriores.
     with db_conn() as conn:
-        conn.cursor().execute(
+        cur = conn.cursor()
+        cur.execute(
             """CREATE TABLE IF NOT EXISTS PagoSena (
                 IDPago INT NOT NULL AUTO_INCREMENT,
                 IDEvento INT NOT NULL,
@@ -113,6 +125,43 @@ def ensure_runtime_schema():
                     FOREIGN KEY (IDEvento, Usuario) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE
             ) ENGINE=InnoDB"""
         )
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS Soporte (
+                IDSoporte INT NOT NULL AUTO_INCREMENT,
+                DNI BIGINT NULL,
+                Correo VARCHAR(120) NOT NULL,
+                Contrasena VARCHAR(255) NOT NULL,
+                Nombre VARCHAR(90) NOT NULL,
+                Activo TINYINT(1) NOT NULL DEFAULT 1,
+                PRIMARY KEY (IDSoporte),
+                UNIQUE KEY uq_soporte_correo (Correo),
+                UNIQUE KEY uq_soporte_dni (DNI)
+            ) ENGINE=InnoDB"""
+        )
+        if CREATE_DEMO_ACCOUNTS:
+            # Perfiles de prueba solicitados. Se actualizan por clave para que siempre
+            # conserven las credenciales documentadas luego de un redeploy.
+            cur.execute(
+                "INSERT INTO Usuario (DNIoCUIT,Correo,Contrasena,Nombre,Telefono,Activo) VALUES (%s,%s,%s,%s,%s,1) "
+                "ON DUPLICATE KEY UPDATE Correo=VALUES(Correo),Contrasena=VALUES(Contrasena),Nombre=VALUES(Nombre),Telefono=VALUES(Telefono),Activo=1",
+                (40999999, "cliente.demo@arkenas.local", DEMO_CLIENT_HASH, "Cliente Demo Arkenas", "11 4999-9999"),
+            )
+            cur.execute(
+                "INSERT INTO Proveedor (CUIT,StockInicial,DescProducto,Nombre,Categoria,Correo,UsuarioLogin,Contrasena,Tint,ObsHint,Activo) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1) "
+                "ON DUPLICATE KEY UPDATE StockInicial=VALUES(StockInicial),DescProducto=VALUES(DescProducto),Nombre=VALUES(Nombre),Categoria=VALUES(Categoria),Correo=VALUES(Correo),UsuarioLogin=VALUES(UsuarioLogin),Contrasena=VALUES(Contrasena),Activo=1",
+                (20999999999, 25, "Proveedor creado para pruebas funcionales.", "Proveedor Demo Arkenas", "Servicio de prueba", "proveedor.demo@arkenas.local", "proveedor_demo", DEMO_PROVIDER_HASH, "#5B37A0", "Indicá observaciones para el proveedor demo."),
+            )
+            cur.execute(
+                "INSERT INTO Administrador (DNI,Correo,Contrasena,Nombre,Activo) VALUES (%s,%s,%s,%s,1) "
+                "ON DUPLICATE KEY UPDATE DNI=VALUES(DNI),Contrasena=VALUES(Contrasena),Nombre=VALUES(Nombre),Activo=1",
+                (30999999, "admin.demo@arkenas.local", DEMO_ADMIN_HASH, "Administrador Demo Arkenas"),
+            )
+            cur.execute(
+                "INSERT INTO Soporte (DNI,Correo,Contrasena,Nombre,Activo) VALUES (%s,%s,%s,%s,1) "
+                "ON DUPLICATE KEY UPDATE DNI=VALUES(DNI),Contrasena=VALUES(Contrasena),Nombre=VALUES(Nombre),Activo=1",
+                (31999999, "soporte.demo@arkenas.local", DEMO_SUPPORT_HASH, "Soporte Demo Arkenas"),
+            )
 
 
 async def stale_chat_loop():
@@ -275,6 +324,10 @@ def provider_login(payload: ProviderLoginIn):
         "cuit": provider["CUIT"],
         "providerId": str(provider["CUIT"]),
         "name": provider["Nombre"],
+        "category": provider["Categoria"],
+        "desc": provider["DescProducto"],
+        "correo": provider["Correo"] or "",
+        "stockInicial": provider["StockInicial"],
         "role": "proveedor",
     }
 
@@ -286,14 +339,39 @@ class AdminLoginIn(BaseModel):
 
 @app.post("/api/admin/login")
 def admin_login(payload: AdminLoginIn):
+    ident = payload.usuario.strip()
     with db_conn() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT * FROM Administrador WHERE LOWER(Correo)=LOWER(%s) AND Activo=1", (payload.usuario.strip(),))
+        if ident.isdigit():
+            cur.execute("SELECT * FROM Administrador WHERE DNI=%s AND Activo=1", (int(ident),))
+        else:
+            cur.execute("SELECT * FROM Administrador WHERE LOWER(Correo)=LOWER(%s) AND Activo=1", (ident,))
         admin = cur.fetchone()
         if not admin or not verify_password(payload.password, admin["Contrasena"]):
             api_error("Credenciales de administrador incorrectas.", 401)
     token = create_token(str(admin["IDAdministrador"]), "admin")
     return {"token": token, "id": admin["IDAdministrador"], "nombre": admin["Nombre"], "correo": admin["Correo"], "role": "admin"}
+
+
+class SupportLoginIn(BaseModel):
+    usuario: str
+    password: str
+
+
+@app.post("/api/soporte/login")
+def support_login(payload: SupportLoginIn):
+    ident = payload.usuario.strip()
+    with db_conn() as conn:
+        cur = conn.cursor()
+        if ident.isdigit():
+            cur.execute("SELECT * FROM Soporte WHERE DNI=%s AND Activo=1", (int(ident),))
+        else:
+            cur.execute("SELECT * FROM Soporte WHERE LOWER(Correo)=LOWER(%s) AND Activo=1", (ident,))
+        support = cur.fetchone()
+        if not support or not verify_password(payload.password, support["Contrasena"]):
+            api_error("Credenciales de soporte incorrectas.", 401)
+    token = create_token(str(support["IDSoporte"]), "support")
+    return {"token": token, "id": support["IDSoporte"], "nombre": support["Nombre"], "correo": support["Correo"], "role": "support"}
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +508,8 @@ async def submit_request(
     direccionEvento: str | None = Form(None),
     salonId: str | None = Form(None),
     catalogoBaseId: str | None = Form(None),
+    montoSena: str = Form(...),
+    metodoPago: str = Form(...),
     fotosReferencia: list[UploadFile] | None = File(None),
     identity=Depends(current_identity),
 ):
@@ -438,10 +518,21 @@ async def submit_request(
     if event_date <= date.today():
         api_error("La fecha del evento debe ser futura.", 422, "fecha")
     try:
-        qty = None if cantidadPersonas in (None, "", "null") else int(cantidadPersonas)
-    except ValueError:
+        deposit_amount = float(montoSena)
+    except (TypeError, ValueError):
+        api_error("Ingresá un importe de seña válido.", 422, "montoSena")
+    if deposit_amount <= 0 or deposit_amount > 999999999:
+        api_error("El importe de la seña debe ser mayor a cero.", 422, "montoSena")
+    payment_method = metodoPago.strip().upper()
+    if payment_method not in {"EFECTIVO", "TARJETA"}:
+        api_error("Elegí un medio de pago válido.", 422, "metodoPago")
+    if cantidadPersonas in (None, "", "null"):
+        api_error("Ingresá la cantidad de invitados.", 422, "cantidadPersonas")
+    try:
+        qty = int(cantidadPersonas)
+    except (TypeError, ValueError):
         api_error("La cantidad de personas no es válida.", 422, "cantidadPersonas")
-    if qty is not None and qty < 1:
+    if qty < 1:
         api_error("La cantidad de personas debe ser mayor a cero.", 422, "cantidadPersonas")
     if not tipoEvento:
         api_error("Elegí el tipo de evento.", 422, "tipo")
@@ -453,6 +544,8 @@ async def submit_request(
         api_error("La selección de servicios no es válida.", 422, "servicios")
     if not isinstance(service_items, list):
         api_error("La selección de servicios no es válida.", 422, "servicios")
+    if not service_items:
+        api_error("Elegí al menos un proveedor o servicio para el evento.", 422, "servicios")
 
     if usaSalonArkenas:
         if not salonId:
@@ -483,10 +576,12 @@ async def submit_request(
 
     if fechaVisitaSalon and not usaSalonArkenas:
         visit_date = parse_date(fechaVisitaSalon, "fechaVisitaSalon")
-    if catalogoBaseId:
+    if catalogoBaseId not in (None, "", "null", "0"):
         try:
             base_id = int(catalogoBaseId)
         except ValueError:
+            api_error("El paquete de catálogo no es válido.", 422, "catalogoBaseId")
+        if base_id <= 0:
             api_error("El paquete de catálogo no es válido.", 422, "catalogoBaseId")
     else:
         base_id = None
@@ -506,6 +601,8 @@ async def submit_request(
             if not pid.isdigit():
                 api_error("Hay un proveedor seleccionado que no es válido.", 422, "servicios")
             provider_ids.append(int(pid))
+        if len(provider_ids) != len(set(provider_ids)):
+            api_error("No podés seleccionar el mismo proveedor dos veces.", 422, "servicios")
         if provider_ids:
             placeholders = ",".join(["%s"] * len(provider_ids))
             cur.execute(f"SELECT CUIT FROM Proveedor WHERE Activo=1 AND CUIT IN ({placeholders})", provider_ids)
@@ -517,27 +614,27 @@ async def submit_request(
         if cur.fetchone():
             api_error("Ya tenés una solicitud para esa fecha.", 409, "fecha")
         descripcion = (tematica or "").strip() or "Solicitud de evento generada desde Arkenas."
-        try:
+        cur.execute(
+            "INSERT INTO Evento (Direccion,FechaRevision,FechaEvento,FechaVisita,CantInvitados,Tipo,Tema,Descripcion,DNIoCUIT,UsaSalonArkenas,IDSalon,FotografiaSolicitada,IDCatalogoBase) "
+            "VALUES (%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (address, event_date, visit_date, qty, tipoEvento, (tematica or "").strip(), descripcion, user_id, int(usaSalonArkenas), salon["IDSalon"] if salon else None, int(quiereFotografia), base_id),
+        )
+        event_id = cur.lastrowid
+        for item in service_items:
             cur.execute(
-                "INSERT INTO Evento (Direccion,FechaRevision,FechaEvento,FechaVisita,CantInvitados,Tipo,Tema,Descripcion,DNIoCUIT,UsaSalonArkenas,IDSalon,FotografiaSolicitada,IDCatalogoBase) "
-                "VALUES (%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                (address, event_date, visit_date, qty, tipoEvento, (tematica or "").strip(), descripcion, user_id, int(usaSalonArkenas), salon["IDSalon"] if salon else None, int(quiereFotografia), base_id),
+                "INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)",
+                (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])),
             )
-            event_id = cur.lastrowid
-            for item in service_items:
-                cur.execute(
-                    "INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)",
-                    (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])),
-                )
-            if fotosReferencia:
-                folder = f"events/{event_id}_{user_id}"
-                for idx, upload in enumerate(fotosReferencia, 1):
-                    path = save_upload(upload, folder, f"ref_{idx}")
-                    cur.execute("INSERT INTO FotosEvento (Foto,IDEvento,Usuario) VALUES (%s,%s,%s)", (path, event_id, user_id))
-        except Exception as e:
-            print("ERROR AL INSERTAR EVENTO: ", repr(e))
-            raise
-    return {"id": event_id, "ok": True}
+        if fotosReferencia:
+            folder = f"events/{event_id}_{user_id}"
+            for idx, upload in enumerate(fotosReferencia, 1):
+                path = save_upload(upload, folder, f"ref_{idx}")
+                cur.execute("INSERT INTO FotosEvento (Foto,IDEvento,Usuario) VALUES (%s,%s,%s)", (path, event_id, user_id))
+        cur.execute(
+            "INSERT INTO PagoSena (IDEvento,Usuario,Monto,Metodo,Estado) VALUES (%s,%s,%s,%s,'CONFIRMADO')",
+            (event_id, user_id, deposit_amount, payment_method),
+        )
+    return {"id": event_id, "ok": True, "sena": {"monto": deposit_amount, "metodo": payment_method}}
 
 
 @app.get("/api/mis-eventos")
@@ -563,8 +660,9 @@ def my_events(identity=Depends(current_identity)):
             cur.execute("SELECT Monto,Metodo,Estado,Fecha FROM PagoSena WHERE IDEvento=%s AND Usuario=%s LIMIT 1", (e["IDEvento"], user_id))
             payment = cur.fetchone()
             days_until = (e["FechaEvento"] - date.today()).days
-            editable = e["Estado"] not in {"CANCELADO", "REALIZADO"} and e["FechaEvento"] >= date.today()
-            cancellable = editable and days_until >= 30
+            active_future = e["Estado"] not in {"CANCELADO", "REALIZADO"} and e["FechaEvento"] >= date.today()
+            editable = active_future and days_until >= 10
+            cancellable = active_future and days_until >= 10
             cur.execute("SELECT PrecioEstimado FROM CatalogoEvento c JOIN Evento ev ON ev.IDCatalogoBase=c.IDCatalogo WHERE ev.IDEvento=%s AND ev.DNIoCUIT=%s", (e["IDEvento"], user_id))
             cat_price = cur.fetchone()
             events.append({
@@ -583,7 +681,7 @@ def my_events(identity=Depends(current_identity)):
                 "daysUntil": days_until,
                 "canEdit": editable,
                 "canCancel": cancellable,
-                "cancelReason": ("La cancelación requiere al menos 30 días de anticipación." if editable and not cancellable else None),
+                "cancelReason": ("La cancelación requiere al menos 10 días de anticipación." if active_future and not cancellable else None),
                 "catalogPrice": float(cat_price["PrecioEstimado"]) if cat_price else None,
                 "payment": ({"paid": True, "amount": float(payment["Monto"]), "method": payment["Metodo"], "status": payment["Estado"], "date": payment["Fecha"].isoformat()} if payment else {"paid": False}),
             })
@@ -617,6 +715,10 @@ def update_event(event_id: int, payload: EventUpdateIn, identity=Depends(current
             api_error("Evento no encontrado.", 404)
         if event["Estado"] in {"CANCELADO", "REALIZADO"}:
             api_error("Este evento ya no se puede modificar.", 409)
+        if (event["FechaEvento"] - date.today()).days < 10:
+            api_error("Solo podés modificar un evento con al menos 10 días de anticipación.", 409)
+        if not payload.servicios:
+            api_error("El evento debe conservar al menos un proveedor o servicio.", 422, "servicios")
 
         if payload.usaSalonArkenas:
             if not payload.salonId:
@@ -680,8 +782,8 @@ def cancel_event(event_id: int, identity=Depends(current_identity)):
         if event["Estado"] == "CANCELADO":
             api_error("El evento ya está cancelado.", 409)
         days_until = (event["FechaEvento"] - date.today()).days
-        if days_until < 30:
-            api_error("Solo podés cancelar un evento con al menos un mes de anticipación.", 409)
+        if days_until < 10:
+            api_error("Solo podés cancelar un evento con al menos 10 días de anticipación.", 409)
         cur.execute("UPDATE Evento SET Estado='CANCELADO' WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
     return {"ok": True, "id": event_id}
 
@@ -865,6 +967,41 @@ def get_account(identity=Depends(current_identity)):
     return {"dni": str(user["DNIoCUIT"]), "correo": user["Correo"], "nombre": user["Nombre"], "telefono": user["Telefono"] or "", "fechaAlta": user["FechaAlta"].date().isoformat()}
 
 
+class AccountUpdateIn(BaseModel):
+    nombre: str = Field(min_length=3, max_length=45)
+    correo: str = Field(min_length=5, max_length=90)
+    telefono: str = Field(min_length=8, max_length=30)
+    passwordActual: str | None = None
+    passwordNueva: str | None = Field(default=None, min_length=8, max_length=120)
+
+
+@app.put("/api/cuenta")
+def update_account(payload: AccountUpdateIn, identity=Depends(current_identity)):
+    user_id = get_client(identity)
+    correo = payload.correo.strip()
+    if "@" not in correo:
+        api_error("Ingresá un correo electrónico válido.", 422, "correo")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM Usuario WHERE DNIoCUIT=%s AND Activo=1", (user_id,))
+        user = cur.fetchone()
+        if not user:
+            api_error("La cuenta no existe.", 404)
+        cur.execute("SELECT DNIoCUIT FROM Usuario WHERE LOWER(Correo)=LOWER(%s) AND DNIoCUIT<>%s", (correo, user_id))
+        if cur.fetchone():
+            api_error("Ese correo ya está en uso.", 409, "correo")
+        password_hash = user["Contrasena"]
+        if payload.passwordNueva:
+            if not payload.passwordActual or not verify_password(payload.passwordActual, user["Contrasena"]):
+                api_error("La contraseña actual no es correcta.", 422, "passwordActual")
+            password_hash = hash_password(payload.passwordNueva)
+        cur.execute(
+            "UPDATE Usuario SET Nombre=%s,Correo=%s,Telefono=%s,Contrasena=%s WHERE DNIoCUIT=%s",
+            (payload.nombre.strip(), correo, payload.telefono.strip(), password_hash, user_id),
+        )
+    return {"ok": True, "dni": str(user_id), "nombre": payload.nombre.strip(), "correo": correo, "telefono": payload.telefono.strip()}
+
+
 def delete_block_reason(conn, user_id: int):
     cur = conn.cursor()
     cur.execute(
@@ -969,6 +1106,10 @@ def provider_detail(cuit: int, identity=Depends(current_identity)):
 @app.put("/api/proveedores/{cuit}")
 async def update_provider(
     cuit: int,
+    nombre: str = Form(...),
+    categoria: str = Form(...),
+    correo: str = Form(""),
+    stockInicial: int = Form(...),
     desc: str = Form(...),
     works: str = Form("[]"),
     fotos: list[UploadFile] | None = File(None),
@@ -977,7 +1118,19 @@ async def update_provider(
     actor_cuit = get_provider(identity)
     if actor_cuit != cuit:
         api_error("Solo podés editar tu propio perfil.", 403)
-    if len(desc.strip()) > 255:
+    nombre = nombre.strip()
+    categoria = categoria.strip()
+    correo = correo.strip()
+    desc = desc.strip()
+    if len(nombre) < 2:
+        api_error("Ingresá el nombre del proveedor.", 422, "nombre")
+    if len(categoria) < 2:
+        api_error("Ingresá la categoría o servicio.", 422, "categoria")
+    if correo and "@" not in correo:
+        api_error("Ingresá un correo electrónico válido.", 422, "correo")
+    if stockInicial < 0:
+        api_error("El stock/disponibilidad no puede ser negativo.", 422, "stockInicial")
+    if len(desc) > 255:
         api_error("La descripción es demasiado larga.", 422, "desc")
     try:
         metadata = json.loads(works or "[]")
@@ -991,7 +1144,14 @@ async def update_provider(
         cur.execute("SELECT 1 FROM Proveedor WHERE CUIT=%s AND Activo=1", (cuit,))
         if not cur.fetchone():
             api_error("Proveedor no encontrado.", 404)
-        cur.execute("UPDATE Proveedor SET DescProducto=%s WHERE CUIT=%s", (desc.strip(), cuit))
+        if correo:
+            cur.execute("SELECT CUIT FROM Proveedor WHERE LOWER(Correo)=LOWER(%s) AND CUIT<>%s", (correo, cuit))
+            if cur.fetchone():
+                api_error("Ese correo ya está usado por otro proveedor.", 409, "correo")
+        cur.execute(
+            "UPDATE Proveedor SET Nombre=%s,Categoria=%s,Correo=%s,StockInicial=%s,DescProducto=%s WHERE CUIT=%s",
+            (nombre, categoria, correo or None, stockInicial, desc, cuit),
+        )
         # Replace the gallery atomically, preserving the URLs of existing files.
         cur.execute("DELETE FROM FotosProveedor WHERE CUIT=%s", (cuit,))
         for item in metadata:
@@ -1013,7 +1173,15 @@ async def update_provider(
             {"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]}
             for r in cur.fetchall()
         ]
-    return {"ok": True, "works": saved_works}
+    return {
+        "ok": True,
+        "name": nombre,
+        "category": categoria,
+        "correo": correo,
+        "stockInicial": stockInicial,
+        "desc": desc,
+        "works": saved_works,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1089,8 +1257,73 @@ def admin_providers(identity=Depends(require_role("admin"))):
         return [{"id": str(r["CUIT"]), "cuit": r["CUIT"], "nombre": r["Nombre"], "categoria": r["Categoria"], "desc": r["DescProducto"], "stockInicial": r["StockInicial"], "correo": r["Correo"] or "", "usuario": r["UsuarioLogin"] or ""} for r in cur.fetchall()]
 
 
+class AdminUserUpdateIn(BaseModel):
+    nombre: str = Field(min_length=3, max_length=45)
+    correo: str = Field(min_length=5, max_length=90)
+    telefono: str = Field(min_length=8, max_length=30)
+
+
+@app.put("/api/admin/usuarios/{target_id}")
+def admin_update_user(target_id: int, payload: AdminUserUpdateIn, identity=Depends(require_role("admin"))):
+    get_admin(identity)
+    correo = payload.correo.strip()
+    if "@" not in correo:
+        api_error("Ingresá un correo electrónico válido.", 422, "correo")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM Usuario WHERE DNIoCUIT=%s AND Activo=1", (target_id,))
+        if not cur.fetchone():
+            api_error("Cliente no encontrado.", 404)
+        cur.execute("SELECT DNIoCUIT FROM Usuario WHERE LOWER(Correo)=LOWER(%s) AND DNIoCUIT<>%s", (correo, target_id))
+        if cur.fetchone():
+            api_error("Ese correo ya está en uso.", 409, "correo")
+        cur.execute("UPDATE Usuario SET Nombre=%s,Correo=%s,Telefono=%s WHERE DNIoCUIT=%s", (payload.nombre.strip(), correo, payload.telefono.strip(), target_id))
+    return {"ok": True}
+
+
+class AdminProviderUpdateIn(BaseModel):
+    nombre: str = Field(min_length=2, max_length=90)
+    categoria: str = Field(min_length=2, max_length=90)
+    descripcion: str = Field(min_length=2, max_length=255)
+    stockInicial: int = Field(ge=0)
+    correo: str | None = None
+    usuarioLogin: str | None = None
+    contrasenaNueva: str | None = Field(default=None, min_length=8, max_length=120)
+
+
+@app.put("/api/admin/proveedores/{cuit}")
+def admin_update_provider(cuit: int, payload: AdminProviderUpdateIn, identity=Depends(require_role("admin"))):
+    get_admin(identity)
+    correo = (payload.correo or "").strip()
+    usuario_login = (payload.usuarioLogin or "").strip()
+    if correo and "@" not in correo:
+        api_error("Ingresá un correo electrónico válido.", 422, "correo")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM Proveedor WHERE CUIT=%s AND Activo=1", (cuit,))
+        provider = cur.fetchone()
+        if not provider:
+            api_error("Proveedor no encontrado.", 404)
+        if correo:
+            cur.execute("SELECT CUIT FROM Proveedor WHERE LOWER(Correo)=LOWER(%s) AND CUIT<>%s", (correo, cuit))
+            if cur.fetchone():
+                api_error("Ese correo ya está usado por otro proveedor.", 409, "correo")
+        if usuario_login:
+            cur.execute("SELECT CUIT FROM Proveedor WHERE LOWER(UsuarioLogin)=LOWER(%s) AND CUIT<>%s", (usuario_login, cuit))
+            if cur.fetchone():
+                api_error("Ese usuario de acceso ya está usado por otro proveedor.", 409, "usuarioLogin")
+        password_hash = provider["Contrasena"]
+        if payload.contrasenaNueva:
+            password_hash = hash_password(payload.contrasenaNueva)
+        cur.execute(
+            "UPDATE Proveedor SET Nombre=%s,Categoria=%s,DescProducto=%s,StockInicial=%s,Correo=%s,UsuarioLogin=%s,Contrasena=%s WHERE CUIT=%s",
+            (payload.nombre.strip(), payload.categoria.strip(), payload.descripcion.strip(), payload.stockInicial, correo or None, usuario_login or None, password_hash, cuit),
+        )
+    return {"ok": True}
+
+
 class DeleteReasonIn(BaseModel):
-    motivo: str = Field(min_length=3, max_length=1000)
+    motivo: str = Field(min_length=30, max_length=1000)
 
 
 def admin_delete_client_by_id(conn, target_id: int, admin_id: int, reason: str):
@@ -1205,8 +1438,7 @@ def reorder_catalog(payload: CatalogOrderIn, identity=Depends(require_role("admi
     return {"ok": True, "adminId": admin_id}
 
 
-@app.get("/api/admin/soporte")
-def admin_support(identity=Depends(require_role("admin"))):
+def support_panel_data():
     close_stale_chats()
     with db_conn() as conn:
         cur = conn.cursor()
@@ -1229,9 +1461,21 @@ def admin_support(identity=Depends(require_role("admin"))):
         return {"activeCount": len(result), "chats": result}
 
 
-@app.post("/api/admin/soporte/{chat_id}/mensajes")
-def admin_support_message(chat_id: int, payload: MessageIn, identity=Depends(require_role("admin"))):
-    admin_id = get_admin(identity)
+@app.get("/api/admin/soporte")
+def admin_support_read_only(identity=Depends(require_role("admin"))):
+    # El administrador puede supervisar el estado general, pero no responder.
+    return support_panel_data()
+
+
+@app.get("/api/soporte/panel")
+def support_panel(identity=Depends(require_role("support"))):
+    get_support(identity)
+    return support_panel_data()
+
+
+@app.post("/api/soporte/{chat_id}/mensajes")
+def support_message(chat_id: int, payload: MessageIn, identity=Depends(require_role("support"))):
+    support_id = get_support(identity)
     with db_conn() as conn:
         cur = conn.cursor()
         cur.execute("SELECT Estado FROM ChatSoporte WHERE IDChat=%s", (chat_id,))
@@ -1240,12 +1484,18 @@ def admin_support_message(chat_id: int, payload: MessageIn, identity=Depends(req
             api_error("El chat no está activo.", 409)
         cur.execute("INSERT INTO MensajeSoporte (IDChat,RemitenteTipo,Texto) VALUES (%s,'SOPORTE',%s)", (chat_id, payload.mensaje.strip()))
         cur.execute("UPDATE ChatSoporte SET UltimaActividad=NOW() WHERE IDChat=%s", (chat_id,))
-    return {"ok": True, "adminId": admin_id}
+    return {"ok": True, "supportId": support_id}
 
 
-@app.post("/api/admin/soporte/{chat_id}/cerrar")
-def admin_close_support(chat_id: int, identity=Depends(require_role("admin"))):
-    admin_id = get_admin(identity)
+@app.post("/api/soporte/{chat_id}/cerrar")
+def support_close_chat(chat_id: int, identity=Depends(require_role("support"))):
+    support_id = get_support(identity)
     with db_conn() as conn:
-        conn.cursor().execute("UPDATE ChatSoporte SET Estado='CERRADO',FechaCierre=NOW() WHERE IDChat=%s AND Estado='ACTIVO'", (chat_id,))
-    return {"ok": True, "adminId": admin_id}
+        cur = conn.cursor()
+        cur.execute("SELECT Estado FROM ChatSoporte WHERE IDChat=%s", (chat_id,))
+        chat = cur.fetchone()
+        if not chat or chat["Estado"] != "ACTIVO":
+            api_error("El chat no está activo.", 409)
+        cur.execute("UPDATE ChatSoporte SET Estado='CERRADO',FechaCierre=NOW() WHERE IDChat=%s", (chat_id,))
+    return {"ok": True, "supportId": support_id}
+
