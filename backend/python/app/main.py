@@ -80,6 +80,42 @@ def get_support(identity):
     return int(identity["sub"])
 
 
+def estimate_event_total(cur, tipo: str, qty: int, catalog_id: int | None = None) -> float:
+    """Estimación académica usada para calcular la seña mínima (20%)."""
+    if catalog_id:
+        cur.execute(
+            "SELECT PrecioEstimado FROM CatalogoEvento WHERE IDCatalogo=%s AND Activo=1",
+            (catalog_id,),
+        )
+        row = cur.fetchone()
+        if row and row["PrecioEstimado"] is not None:
+            return float(row["PrecioEstimado"])
+
+    cur.execute(
+        "SELECT PrecioEstimado,CantInvitados FROM CatalogoEvento "
+        "WHERE Activo=1 AND Tipo=%s AND PrecioEstimado>0 AND CantInvitados>0",
+        (tipo,),
+    )
+    rows = cur.fetchall()
+    if not rows:
+        cur.execute(
+            "SELECT PrecioEstimado,CantInvitados FROM CatalogoEvento "
+            "WHERE Activo=1 AND PrecioEstimado>0 AND CantInvitados>0"
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return 0.0
+
+    avg_per_guest = sum(float(r["PrecioEstimado"]) / int(r["CantInvitados"]) for r in rows) / len(rows)
+    return round(avg_per_guest * max(1, int(qty)), 2)
+
+
+def minimum_deposit_for(cur, tipo: str, qty: int, catalog_id: int | None = None) -> tuple[float, float]:
+    estimated_total = estimate_event_total(cur, tipo, qty, catalog_id)
+    minimum = round(estimated_total * 0.20, 2) if estimated_total > 0 else 0.0
+    return estimated_total, minimum
+
+
 def close_stale_chats(conn=None):
     own = conn is None
     if own:
@@ -229,6 +265,8 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=8, max_length=120)
     repetirPassword: str = Field(min_length=8, max_length=120)
     mayorEdad: bool = False
+    tipoCuenta: str = "cliente"
+    codigoAdmin: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -248,19 +286,47 @@ def register(payload: RegisterIn):
         dni = int(payload.dni)
     except ValueError:
         api_error("La identificación debe contener solo números.", 422, "dni")
+
+    account_type = (payload.tipoCuenta or "cliente").strip().lower()
+    if account_type not in {"cliente", "admin"}:
+        api_error("El tipo de cuenta no es válido.", 422, "tipoCuenta")
+
+    if account_type == "admin":
+        expected_code = os.getenv("ADMIN_REGISTRATION_CODE", "").strip()
+        if not expected_code:
+            api_error("El alta pública de administradores no está habilitada.", 503, "codigoAdmin")
+        if not secrets.compare_digest((payload.codigoAdmin or "").strip(), expected_code):
+            api_error("El código de administrador es incorrecto.", 403, "codigoAdmin")
+
+    correo = payload.correo.strip()
     with db_conn() as conn:
         cur = conn.cursor()
+        # DNI y correo no pueden quedar duplicados entre clientes y administradores.
         cur.execute("SELECT 1 FROM Usuario WHERE DNIoCUIT=%s", (dni,))
         if cur.fetchone():
             api_error("Ya existe una cuenta con esa identificación.", 409, "dni")
-        cur.execute("SELECT 1 FROM Usuario WHERE LOWER(Correo)=LOWER(%s)", (payload.correo.strip(),))
+        cur.execute("SELECT 1 FROM Administrador WHERE DNI=%s", (dni,))
+        if cur.fetchone():
+            api_error("Ya existe una cuenta con esa identificación.", 409, "dni")
+        cur.execute("SELECT 1 FROM Usuario WHERE LOWER(Correo)=LOWER(%s)", (correo,))
         if cur.fetchone():
             api_error("Ese correo ya está en uso. Probá con otro.", 409, "correo")
-        cur.execute(
-            "INSERT INTO Usuario (DNIoCUIT, Correo, Contrasena, Nombre, Telefono) VALUES (%s,%s,%s,%s,%s)",
-            (dni, payload.correo.strip(), hash_password(payload.password), payload.nombre.strip(), payload.telefono.strip()),
-        )
-    return {"ok": True}
+        cur.execute("SELECT 1 FROM Administrador WHERE LOWER(Correo)=LOWER(%s)", (correo,))
+        if cur.fetchone():
+            api_error("Ese correo ya está en uso. Probá con otro.", 409, "correo")
+
+        password_hash = hash_password(payload.password)
+        if account_type == "admin":
+            cur.execute(
+                "INSERT INTO Administrador (DNI,Correo,Contrasena,Nombre,Activo) VALUES (%s,%s,%s,%s,1)",
+                (dni, correo, password_hash, payload.nombre.strip()),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO Usuario (DNIoCUIT, Correo, Contrasena, Nombre, Telefono) VALUES (%s,%s,%s,%s,%s)",
+                (dni, correo, password_hash, payload.nombre.strip(), payload.telefono.strip()),
+            )
+    return {"ok": True, "role": "admin" if account_type == "admin" else "cliente"}
 
 
 @app.post("/api/auth/login")
@@ -398,10 +464,16 @@ def get_providers():
         out = []
         for p in providers:
             cur.execute("SELECT ID, Foto, Titulo, Nota FROM FotosProveedor WHERE CUIT=%s ORDER BY ID", (p["CUIT"],))
-            works = [
-                {"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]}
-                for r in cur.fetchall()
-            ]
+            works = []
+            seen_photos = set()
+            for r in cur.fetchall():
+                photo_key = (r["Foto"] or "").strip().lower()
+                if not photo_key or photo_key in seen_photos:
+                    continue
+                seen_photos.add(photo_key)
+                works.append({"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]})
+                if len(works) == 3:
+                    break
             out.append({
                 "id": str(p["CUIT"]),
                 "cuit": p["CUIT"],
@@ -609,6 +681,15 @@ async def submit_request(
             existing = {int(r["CUIT"]) for r in cur.fetchall()}
             if set(provider_ids) != existing:
                 api_error("Hay un proveedor seleccionado que no está disponible.", 422, "servicios")
+
+        estimated_total, minimum_deposit = minimum_deposit_for(cur, tipoEvento, qty, base_id)
+        if minimum_deposit > 0 and deposit_amount + 0.001 < minimum_deposit:
+            api_error(
+                f"La seña mínima es el 20% del presupuesto estimado: ${minimum_deposit:,.0f}.",
+                422,
+                "montoSena",
+            )
+
         # Prevent two events by the same client on the same date.
         cur.execute("SELECT 1 FROM Evento WHERE DNIoCUIT=%s AND FechaEvento=%s AND Estado <> 'CANCELADO'", (user_id, event_date))
         if cur.fetchone():
@@ -634,7 +715,13 @@ async def submit_request(
             "INSERT INTO PagoSena (IDEvento,Usuario,Monto,Metodo,Estado) VALUES (%s,%s,%s,%s,'CONFIRMADO')",
             (event_id, user_id, deposit_amount, payment_method),
         )
-    return {"id": event_id, "ok": True, "sena": {"monto": deposit_amount, "metodo": payment_method}}
+    return {
+        "id": event_id,
+        "ok": True,
+        "presupuestoEstimado": estimated_total,
+        "senaMinima": minimum_deposit,
+        "sena": {"monto": deposit_amount, "metodo": payment_method},
+    }
 
 
 @app.get("/api/mis-eventos")
@@ -643,7 +730,7 @@ def my_events(identity=Depends(current_identity)):
     with db_conn() as conn:
         cur = conn.cursor()
         cur.execute(
-            "SELECT e.IDEvento,e.FechaEvento,e.FechaVisita,e.Direccion,e.CantInvitados,e.Tipo,e.Tema,e.Descripcion,e.Estado,e.UsaSalonArkenas,e.IDSalon,s.Nombre salon "
+            "SELECT e.IDEvento,e.FechaEvento,e.FechaVisita,e.Direccion,e.CantInvitados,e.Tipo,e.Tema,e.Descripcion,e.Estado,e.UsaSalonArkenas,e.IDSalon,e.IDCatalogoBase,s.Nombre salon "
             "FROM Evento e LEFT JOIN Salon s ON s.IDSalon=e.IDSalon WHERE e.DNIoCUIT=%s ORDER BY e.FechaEvento DESC",
             (user_id,),
         )
@@ -665,6 +752,9 @@ def my_events(identity=Depends(current_identity)):
             cancellable = active_future and days_until >= 10
             cur.execute("SELECT PrecioEstimado FROM CatalogoEvento c JOIN Evento ev ON ev.IDCatalogoBase=c.IDCatalogo WHERE ev.IDEvento=%s AND ev.DNIoCUIT=%s", (e["IDEvento"], user_id))
             cat_price = cur.fetchone()
+            estimated_total, minimum_deposit = minimum_deposit_for(
+                cur, e["Tipo"], e["CantInvitados"] or 1, e["IDCatalogoBase"]
+            )
             events.append({
                 "id": e["IDEvento"],
                 "date": e["FechaEvento"].isoformat(),
@@ -683,6 +773,8 @@ def my_events(identity=Depends(current_identity)):
                 "canCancel": cancellable,
                 "cancelReason": ("La cancelación requiere al menos 10 días de anticipación." if active_future and not cancellable else None),
                 "catalogPrice": float(cat_price["PrecioEstimado"]) if cat_price else None,
+                "estimatedTotal": estimated_total,
+                "minimumDeposit": minimum_deposit,
                 "payment": ({"paid": True, "amount": float(payment["Monto"]), "method": payment["Metodo"], "status": payment["Estado"], "date": payment["Fecha"].isoformat()} if payment else {"paid": False}),
             })
         return events
@@ -801,18 +893,34 @@ def pay_deposit(event_id: int, payload: DepositIn, identity=Depends(current_iden
         api_error("Elegí un medio de pago válido: efectivo o tarjeta.", 422, "metodo")
     with db_conn() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT IDEvento,FechaEvento,Estado FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        cur.execute("SELECT IDEvento,FechaEvento,Estado,CantInvitados,Tipo,IDCatalogoBase FROM Evento WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
         event = cur.fetchone()
         if not event:
             api_error("Evento no encontrado.", 404)
         if event["Estado"] == "CANCELADO":
             api_error("No podés pagar la seña de un evento cancelado.", 409)
+        estimated_total, minimum_deposit = minimum_deposit_for(
+            cur, event["Tipo"], event["CantInvitados"] or 1, event["IDCatalogoBase"]
+        )
+        if minimum_deposit > 0 and payload.monto + 0.001 < minimum_deposit:
+            api_error(
+                f"La seña mínima es el 20% del presupuesto estimado: ${minimum_deposit:,.0f}.",
+                422,
+                "monto",
+            )
         cur.execute("SELECT IDPago FROM PagoSena WHERE IDEvento=%s AND Usuario=%s", (event_id, user_id))
         if cur.fetchone():
             api_error("La seña de este evento ya fue registrada.", 409)
         cur.execute("INSERT INTO PagoSena (IDEvento,Usuario,Monto,Metodo,Estado) VALUES (%s,%s,%s,%s,'CONFIRMADO')", (event_id, user_id, payload.monto, metodo))
         pago_id = cur.lastrowid
-    return {"ok": True, "id": pago_id, "metodo": metodo, "monto": payload.monto}
+    return {
+        "ok": True,
+        "id": pago_id,
+        "metodo": metodo,
+        "monto": payload.monto,
+        "presupuestoEstimado": estimated_total,
+        "senaMinima": minimum_deposit,
+    }
 
 
 

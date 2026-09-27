@@ -325,7 +325,7 @@ const api = {
   },
 
   // POST /api/auth/registro
-  async register({ nombre, telefono, dni, usuario, password, repetirPassword, mayorEdad }) {
+  async register({ nombre, telefono, dni, usuario, password, repetirPassword, mayorEdad, tipoCuenta, codigoAdmin }) {
     return request("/api/auth/registro", {
       method: "POST",
       body: JSON.stringify({
@@ -336,6 +336,8 @@ const api = {
         password,
         repetirPassword: repetirPassword ?? password,
         mayorEdad: !!mayorEdad,
+        tipoCuenta: tipoCuenta || "cliente",
+        codigoAdmin: tipoCuenta === "admin" ? String(codigoAdmin || "").trim() : null,
       }),
     });
   },
@@ -384,11 +386,23 @@ const api = {
         ...row,
         id: uiId,
         cuit: Number(row.cuit),
-        works: (row.works && row.works.length ? row.works : manual?.works || []).map((w, idx) => ({
-          ...w,
-          id: w.id ?? `${uiId}-${idx + 1}`,
-          img: w.img || manual?.works?.[idx]?.img || "",
-        })),
+        works: (() => {
+          const sourceWorks = row.works && row.works.length ? row.works : manual?.works || [];
+          const seen = new Set();
+          return sourceWorks
+            .map((w, idx) => ({
+              ...w,
+              id: w.id ?? `${uiId}-${idx + 1}`,
+              img: w.img || manual?.works?.[idx]?.img || "",
+            }))
+            .filter((w) => {
+              const key = String(w.img || `${w.title}|${w.note}`).trim().toLowerCase();
+              if (!key || seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            })
+            .slice(0, 3);
+        })(),
         tint: row.tint || manual?.tint || "#3A2266",
         obsHint: row.obsHint || manual?.obsHint || "Indicá tus preferencias.",
       };
@@ -994,10 +1008,25 @@ function LoginForm({ onLogin, notice }) {
 }
 
 function RegisterForm({ onDone }) {
-  const [f, setF] = useState({ nombre: "", telefono: "", dni: "", usuario: "", password: "", repetirPassword: "", mayorEdad: false });
+  const [f, setF] = useState({
+    nombre: "",
+    telefono: "",
+    dni: "",
+    usuario: "",
+    password: "",
+    repetirPassword: "",
+    mayorEdad: false,
+    tipoCuenta: "cliente",
+    codigoAdmin: "",
+  });
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF((v) => ({ ...v, [k]: e.target.value }));
+
+  const changeType = (tipoCuenta) => {
+    setF((v) => ({ ...v, tipoCuenta, codigoAdmin: tipoCuenta === "admin" ? v.codigoAdmin : "" }));
+    setErr((v) => ({ ...v, tipoCuenta: undefined, codigoAdmin: undefined }));
+  };
 
   const submit = async () => {
     const e = {};
@@ -1007,12 +1036,17 @@ function RegisterForm({ onDone }) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.usuario.trim())) e.usuario = "Ingresá un correo electrónico válido.";
     if (f.password.length < 8) e.password = "La contraseña debe tener al menos 8 caracteres.";
     if (f.password !== f.repetirPassword) e.repetirPassword = "Las contraseñas no coinciden.";
+    if (f.tipoCuenta === "admin" && !f.codigoAdmin.trim()) e.codigoAdmin = "Ingresá el código de alta de administradores.";
     if (!f.mayorEdad) e.mayorEdad = "Debés confirmar que sos mayor de edad para crear la cuenta.";
     setErr(e);
     if (Object.keys(e).length) return;
     setBusy(true);
     try {
-      await api.register(f);
+      const result = await api.register(f);
+      if (result.role === "admin") {
+        window.location.assign("/admin");
+        return;
+      }
       onDone();
     } catch (x) {
       setErr({ [x.field || "general"]: x.message || "No pudimos crear la cuenta. Probá de nuevo." });
@@ -1023,20 +1057,33 @@ function RegisterForm({ onDone }) {
   return (
     <div>
       <h1 className="auth-title">Creá tu cuenta</h1>
-      <p className="muted">Solo te lleva un minuto.</p>
+      <p className="muted">Usá la misma ficha para registrarte como cliente o, si tenés autorización, como administrador.</p>
+
+      <div className="field">
+        <label>Tipo de cuenta</label>
+        <div className="seg" role="tablist" aria-label="Tipo de cuenta">
+          <button type="button" role="tab" aria-selected={f.tipoCuenta === "cliente"} className={f.tipoCuenta === "cliente" ? "on" : ""} onClick={() => changeType("cliente")}>Cliente</button>
+          <button type="button" role="tab" aria-selected={f.tipoCuenta === "admin"} className={f.tipoCuenta === "admin" ? "on" : ""} onClick={() => changeType("admin")}>Administrador</button>
+        </div>
+        {f.tipoCuenta === "admin" && <p className="hint">La creación de administradores requiere el código privado configurado por Arkenas.</p>}
+      </div>
+
       <TextField label="Nombre y apellido" id="r-nombre" value={f.nombre} onChange={set("nombre")} error={err.nombre} autoComplete="name" />
       <TextField label="Número de teléfono" id="r-tel" value={f.telefono} onChange={set("telefono")} error={err.telefono} inputMode="tel" autoComplete="tel" />
       <TextField label="DNI" id="r-dni" value={f.dni} onChange={set("dni")} error={err.dni} inputMode="numeric" autoComplete="off" />
       <TextField label="Correo electrónico" id="r-usuario" value={f.usuario} onChange={set("usuario")} error={err.usuario} autoComplete="email" />
       <TextField label="Contraseña" id="r-pass" type="password" value={f.password} onChange={set("password")} error={err.password} onEnter={submit} autoComplete="new-password" />
       <TextField label="Repetir contraseña" id="r-pass2" type="password" value={f.repetirPassword} onChange={set("repetirPassword")} error={err.repetirPassword} onEnter={submit} autoComplete="new-password" />
+      {f.tipoCuenta === "admin" && (
+        <TextField label="Código de administrador" id="r-admin-code" type="password" value={f.codigoAdmin} onChange={set("codigoAdmin")} error={err.codigoAdmin} onEnter={submit} autoComplete="off" placeholder="Código privado de Arkenas" />
+      )}
       <label className="check-row">
         <input type="checkbox" checked={f.mayorEdad} onChange={(e) => { setF((v) => ({ ...v, mayorEdad: e.target.checked })); setErr((v) => ({ ...v, mayorEdad: undefined })); }} />
         <span>Declaro que soy mayor de edad y acepto las políticas de uso de Arkenas.</span>
       </label>
       {err.mayorEdad && <p className="msg-err" role="alert">{err.mayorEdad}</p>}
       {err.general && <p className="msg-err" role="alert">{err.general}</p>}
-      <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Creando cuenta…" : "Crear cuenta"}</button>
+      <button className="btn btn-primary block-btn" onClick={submit} disabled={busy}>{busy ? "Creando cuenta…" : f.tipoCuenta === "admin" ? "Crear cuenta de administrador" : "Crear cuenta"}</button>
     </div>
   );
 }
@@ -1240,6 +1287,25 @@ function RequestForm({ data, seed, goto }) {
   const fotosRef = useRef([]);
   fotosRef.current = fotos;
 
+  const estimatedTotal = useMemo(() => {
+    if (base?.price) return Number(base.price);
+    const qty = Number(cantidadPersonas);
+    if (!tipo || !Number.isFinite(qty) || qty <= 0) return 0;
+    const all = (data.catalog || []).filter((c) => Number(c.price) > 0 && Number(c.guests) > 0);
+    const sameType = all.filter((c) => c.type === tipo);
+    const pool = sameType.length ? sameType : all;
+    if (!pool.length) return 0;
+    const avgPerGuest = pool.reduce((sum, c) => sum + Number(c.price) / Number(c.guests), 0) / pool.length;
+    return Math.round(avgPerGuest * qty);
+  }, [base, cantidadPersonas, tipo, data.catalog]);
+  const minimumDeposit = estimatedTotal > 0 ? Math.ceil(estimatedTotal * 0.20) : 0;
+
+  useEffect(() => {
+    if (minimumDeposit > 0) {
+      setMontoSena((current) => (!current || Number(current) < minimumDeposit ? String(minimumDeposit) : current));
+    }
+  }, [minimumDeposit]);
+
   useEffect(() => () => fotosRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
 
   const unavailable = useMemo(() => new Set(data.booked), [data.booked]);
@@ -1316,6 +1382,7 @@ function RequestForm({ data, seed, goto }) {
     if (!usaSalon && fecha && beforeEvent < tomorrow) e.fechaVisitaSalon = "La fecha del evento debe dejar al menos un día futuro disponible para la reunión previa.";
     else if (!usaSalon && fecha && !visita) e.fechaVisitaSalon = "Elegí una fecha previa para la reunión en la locación.";
     if (!montoSena || Number(montoSena) <= 0) e.montoSena = "Ingresá un importe de seña mayor a cero.";
+    else if (minimumDeposit > 0 && Number(montoSena) < minimumDeposit) e.montoSena = `La seña mínima es el 20% del presupuesto estimado: ${money(minimumDeposit)}.`;
     if (metodoPago === "TARJETA") {
       const numero = tarjeta.numero.replace(/\D/g, "");
       if (numero.length < 13 || numero.length > 19) e.tarjetaNumero = "Ingresá un número de tarjeta válido.";
@@ -1553,10 +1620,15 @@ function RequestForm({ data, seed, goto }) {
 
       <section className="fblock" id="campo-pago">
         <h2>Seña del evento <span className="req">Obligatorio</span></h2>
-        <p className="hint">Registrá el pago inicial para confirmar la solicitud. En esta versión académica el pago es simulado: los datos sensibles de la tarjeta se validan en el navegador y no se guardan en la base de datos.</p>
+        <p className="hint">Registrá el pago inicial para confirmar la solicitud. La seña mínima es el <b>20% del presupuesto estimado</b>. En esta versión académica el pago es simulado: los datos sensibles de la tarjeta se validan en el navegador y no se guardan en la base de datos.</p>
+        {estimatedTotal > 0 && (
+          <div className="notice">
+            Presupuesto estimado: <b>{money(estimatedTotal)}</b> · Seña mínima (20%): <b>{money(minimumDeposit)}</b>.
+          </div>
+        )}
         <div className="field">
           <label htmlFor="monto-sena">Importe de la seña</label>
-          <input id="monto-sena" className={`input${err.montoSena ? " err" : ""}`} type="number" min="0.01" step="0.01" value={montoSena} onChange={(e) => { setMontoSena(e.target.value); setErr((e0) => ({ ...e0, montoSena: undefined })); }} placeholder="Ej: 150000" />
+          <input id="monto-sena" className={`input${err.montoSena ? " err" : ""}`} type="number" min={minimumDeposit || 0.01} step="0.01" value={montoSena} onChange={(e) => { setMontoSena(e.target.value); setErr((e0) => ({ ...e0, montoSena: undefined })); }} placeholder={minimumDeposit ? String(minimumDeposit) : "Ej: 150000"} />
           {err.montoSena && <p className="msg-err" role="alert">{err.montoSena}</p>}
         </div>
         <div className="field">
@@ -1674,6 +1746,7 @@ function MyEventsPage({ data }) {
     if (!paying) return;
     const amount = Number(payForm.monto);
     if (!amount || amount <= 0) { setNotice("Ingresá un importe de seña válido."); return; }
+    if (paying.minimumDeposit && amount < paying.minimumDeposit) { setNotice(`La seña mínima para este evento es ${money(paying.minimumDeposit)}.`); return; }
     try {
       await api.payDeposit(paying.id, payForm);
       setPaying(null); setPayForm({ monto: "", metodo: "EFECTIVO" });
@@ -1717,6 +1790,8 @@ function MyEventsPage({ data }) {
               <div><dt>Invitados</dt><dd>{event.guests || "A confirmar"}</dd></div>
               <div><dt>Locación</dt><dd>{event.usesArkenasSalon ? (event.salon?.name || "Salón de Arkenas") : event.address}</dd></div>
               {event.catalogPrice != null && <div><dt>Presupuesto del catálogo</dt><dd>{money(event.catalogPrice)}</dd></div>}
+              {event.catalogPrice == null && event.estimatedTotal > 0 && <div><dt>Presupuesto estimado</dt><dd>{money(event.estimatedTotal)}</dd></div>}
+              {event.minimumDeposit > 0 && <div><dt>Seña mínima</dt><dd>{money(event.minimumDeposit)} (20%)</dd></div>}
               <div><dt>Seña</dt><dd>{event.payment?.paid ? `Registrada · ${money(event.payment.amount)}` : "Pendiente"}</dd></div>
             </dl>
             <div className="event-services">
@@ -1725,7 +1800,7 @@ function MyEventsPage({ data }) {
             </div>
             <div className="row">
               {event.canEdit && <button className="btn btn-outline btn-sm" onClick={() => startEdit(event)}>Modificar</button>}
-              {!event.payment?.paid && event.status !== "CANCELADO" && <button className="btn btn-primary btn-sm" onClick={() => { setPaying(event); setPayForm({ monto: event.catalogPrice ? "" : "", metodo: "EFECTIVO" }); }}>Registrar seña</button>}
+              {!event.payment?.paid && event.status !== "CANCELADO" && <button className="btn btn-primary btn-sm" onClick={() => { setPaying(event); setPayForm({ monto: event.minimumDeposit ? String(Math.ceil(event.minimumDeposit)) : "", metodo: "EFECTIVO" }); }}>Registrar seña</button>}
               {event.canCancel ? <button className="btn btn-outline btn-sm" onClick={() => cancel(event)}>Cancelar</button> : event.cancelReason && event.status !== "CANCELADO" ? <span className="hint inline">{event.cancelReason}</span> : null}
               {(event.status === "REALIZADO" || event.daysUntil < 0) && event.providers?.length > 0 && <button className="btn btn-outline btn-sm" onClick={() => { setReporting(event); setReportForm({ proveedor: String(event.providers[0].cuit), descripcion: "", foto: null }); }}>Reportar proveedor</button>}
             </div>
@@ -1753,7 +1828,7 @@ function MyEventsPage({ data }) {
 
       {paying && (
         <Modal onClose={() => setPaying(null)} label="Registrar seña">
-          <div className="modal-body"><h2>Registrar seña del evento #{paying.id}</h2><p className="hint">El documento funcional contempla efectivo y tarjeta. Ingresá el importe acordado para la seña.</p><div className="field"><label>Importe</label><input className="input" type="number" min="0.01" step="0.01" value={payForm.monto} onChange={(e) => setPayForm((f) => ({ ...f, monto: e.target.value }))} placeholder="Ej: 150000" /></div><div className="field"><label>Medio de pago</label><select className="input" value={payForm.metodo} onChange={(e) => setPayForm((f) => ({ ...f, metodo: e.target.value }))}><option value="EFECTIVO">Efectivo</option><option value="TARJETA">Tarjeta</option></select></div><div className="row"><button className="btn btn-primary" onClick={pay}>Registrar seña</button><button className="btn btn-outline" onClick={() => setPaying(null)}>Cancelar</button></div></div>
+          <div className="modal-body"><h2>Registrar seña del evento #{paying.id}</h2><p className="hint">La seña mínima es el 20% del presupuesto estimado.</p>{paying.estimatedTotal > 0 && <div className="notice">Presupuesto estimado: <b>{money(paying.estimatedTotal)}</b> · mínimo: <b>{money(paying.minimumDeposit)}</b>.</div>}<div className="field"><label>Importe</label><input className="input" type="number" min={paying.minimumDeposit || 0.01} step="0.01" value={payForm.monto} onChange={(e) => setPayForm((f) => ({ ...f, monto: e.target.value }))} placeholder={paying.minimumDeposit ? String(Math.ceil(paying.minimumDeposit)) : "Ej: 150000"} /></div><div className="field"><label>Medio de pago</label><select className="input" value={payForm.metodo} onChange={(e) => setPayForm((f) => ({ ...f, metodo: e.target.value }))}><option value="EFECTIVO">Efectivo</option><option value="TARJETA">Tarjeta</option></select></div><div className="row"><button className="btn btn-primary" onClick={pay}>Registrar seña</button><button className="btn btn-outline" onClick={() => setPaying(null)}>Cancelar</button></div></div>
         </Modal>
       )}
 
@@ -1922,10 +1997,10 @@ function ProvidersPage({ data, user, onAddComment }) {
             </header>
             {/* Reemplazar los bloques de color por <img src={...}> con las fotos reales que carga cada proveedor */}
             <div className="works">
-              {p.works.map((w) => (
+              {(p.works || []).slice(0, 3).map((w) => (
                 <div
                   className="work"
-                  key={w.title}
+                  key={w.id || w.img || w.title}
                   style={{
                     backgroundImage: w.img
                       ? `linear-gradient(rgba(0,0,0,.25), rgba(0,0,0,.25)), url(${w.img})`
