@@ -116,6 +116,50 @@ def minimum_deposit_for(cur, tipo: str, qty: int, catalog_id: int | None = None)
     return estimated_total, minimum
 
 
+
+
+def provider_conflicts(cur, provider_ids: list[int], event_date: date, exclude_event_id: int | None = None) -> list[int]:
+    """Devuelve proveedores ocupados por bloqueo manual o por otro evento activo."""
+    if not provider_ids:
+        return []
+    placeholders = ",".join(["%s"] * len(provider_ids))
+    cur.execute(
+        f"SELECT CUIT FROM DisponibilidadProveedor WHERE Fecha=%s AND CUIT IN ({placeholders})",
+        [event_date, *provider_ids],
+    )
+    blocked = {int(r["CUIT"]) for r in cur.fetchall()}
+    params = [event_date, *provider_ids]
+    sql = (
+        f"SELECT DISTINCT ep.CUIT FROM Evento_Proveedor ep "
+        f"JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT "
+        f"WHERE e.FechaEvento=%s AND e.Estado <> 'CANCELADO' AND ep.CUIT IN ({placeholders})"
+    )
+    if exclude_event_id is not None:
+        sql += " AND e.IDEvento<>%s"
+        params.append(exclude_event_id)
+    cur.execute(sql, params)
+    blocked.update(int(r["CUIT"]) for r in cur.fetchall())
+    return sorted(blocked)
+
+
+def provider_alternatives(cur, cuit: int, event_date: date) -> list[dict]:
+    cur.execute("SELECT Categoria FROM Proveedor WHERE CUIT=%s AND Activo=1", (cuit,))
+    row = cur.fetchone()
+    if not row:
+        return []
+    cur.execute(
+        "SELECT CUIT,Nombre,Categoria FROM Proveedor WHERE Activo=1 AND Categoria=%s AND CUIT<>%s ORDER BY Nombre",
+        (row["Categoria"], cuit),
+    )
+    candidates = cur.fetchall()
+    ids = [int(r["CUIT"]) for r in candidates]
+    blocked = set(provider_conflicts(cur, ids, event_date))
+    return [
+        {"cuit": int(r["CUIT"]), "name": r["Nombre"], "category": r["Categoria"]}
+        for r in candidates if int(r["CUIT"]) not in blocked
+    ][:3]
+
+
 def close_stale_chats(conn=None):
     own = conn is None
     if own:
@@ -159,6 +203,30 @@ def ensure_runtime_schema():
                 KEY idx_pago_evento (IDEvento, Usuario),
                 CONSTRAINT fk_pago_evento_usuario
                     FOREIGN KEY (IDEvento, Usuario) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE
+            ) ENGINE=InnoDB"""
+        )
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS DisponibilidadProveedor (
+                CUIT BIGINT NOT NULL,
+                Fecha DATE NOT NULL,
+                Motivo VARCHAR(180) NULL,
+                PRIMARY KEY (CUIT, Fecha),
+                KEY idx_disp_proveedor_fecha (Fecha, CUIT),
+                CONSTRAINT fk_disp_proveedor
+                    FOREIGN KEY (CUIT) REFERENCES Proveedor(CUIT) ON DELETE CASCADE
+            ) ENGINE=InnoDB"""
+        )
+        cur.execute(
+            """CREATE TABLE IF NOT EXISTS EventoProveedorDetalle (
+                IDEvento INT NOT NULL,
+                DNIoCUIT BIGINT NOT NULL,
+                CUIT BIGINT NOT NULL,
+                Detalle TEXT NOT NULL,
+                PRIMARY KEY (IDEvento, DNIoCUIT, CUIT),
+                CONSTRAINT fk_evento_proveedor_detalle_evento
+                    FOREIGN KEY (IDEvento, DNIoCUIT) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE,
+                CONSTRAINT fk_evento_proveedor_detalle_proveedor
+                    FOREIGN KEY (CUIT) REFERENCES Proveedor(CUIT) ON DELETE CASCADE
             ) ENGINE=InnoDB"""
         )
         cur.execute(
@@ -515,10 +583,9 @@ def get_catalog():
 
 @app.get("/api/fechas-no-disponibles")
 def unavailable_dates():
-    with db_conn() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT DISTINCT FechaEvento FROM Evento WHERE Estado <> 'CANCELADO' AND FechaEvento >= CURDATE() ORDER BY FechaEvento")
-        return [r["FechaEvento"].isoformat() for r in cur.fetchall()]
+    # Ya no bloqueamos un día completo porque exista otro evento: la disponibilidad
+    # se determina por proveedor y, si corresponde, por salón.
+    return []
 
 
 @app.get("/api/salones")
@@ -537,6 +604,40 @@ def get_salons(fecha: str, cantidad: int = 1):
             {"id": r["IDSalon"], "name": r["Nombre"], "address": r["Direccion"], "capacity": r["Capacidad"], "desc": r["Descripcion"] or ""}
             for r in cur.fetchall()
         ]
+
+
+@app.get("/api/disponibilidad-proveedores")
+def provider_public_availability(cuits: str = "", fecha: str | None = None):
+    event_date = parse_date(fecha, "fecha") if fecha else None
+    provider_ids = []
+    for raw in (cuits or "").split(","):
+        raw = raw.strip()
+        if raw:
+            if not raw.isdigit():
+                api_error("La lista de proveedores no es válida.", 422, "cuits")
+            provider_ids.append(int(raw))
+    if not provider_ids:
+        return {"date": event_date.isoformat() if event_date else None, "providers": {}, "unavailableDates": {}}
+    with db_conn() as conn:
+        cur = conn.cursor()
+        placeholders = ",".join(["%s"] * len(provider_ids))
+        unavailable = {str(cuit): [] for cuit in provider_ids}
+        cur.execute(f"SELECT CUIT,Fecha FROM DisponibilidadProveedor WHERE Fecha>=CURDATE() AND CUIT IN ({placeholders}) ORDER BY Fecha", provider_ids)
+        for r in cur.fetchall(): unavailable[str(r["CUIT"])].append(r["Fecha"].isoformat())
+        cur.execute(
+            f"SELECT DISTINCT ep.CUIT,e.FechaEvento FROM Evento_Proveedor ep JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT "
+            f"WHERE e.Estado<>'CANCELADO' AND e.FechaEvento>=CURDATE() AND ep.CUIT IN ({placeholders}) ORDER BY e.FechaEvento",
+            provider_ids,
+        )
+        for r in cur.fetchall():
+            key=str(r["CUIT"]); iso=r["FechaEvento"].isoformat()
+            if iso not in unavailable[key]: unavailable[key].append(iso)
+        out = {}
+        if event_date:
+            blocked = set(provider_conflicts(cur, provider_ids, event_date))
+            for cuit in provider_ids:
+                out[str(cuit)] = {"available": cuit not in blocked, "alternatives": provider_alternatives(cur, cuit, event_date) if cuit in blocked else []}
+        return {"date": event_date.isoformat() if event_date else None, "providers": out, "unavailableDates": unavailable}
 
 
 @app.get("/api/comentarios")
@@ -681,6 +782,11 @@ async def submit_request(
             existing = {int(r["CUIT"]) for r in cur.fetchall()}
             if set(provider_ids) != existing:
                 api_error("Hay un proveedor seleccionado que no está disponible.", 422, "servicios")
+        conflicts = provider_conflicts(cur, provider_ids, event_date)
+        if conflicts:
+            cur.execute(f"SELECT CUIT,Nombre FROM Proveedor WHERE CUIT IN ({','.join(['%s'] * len(conflicts))})", conflicts)
+            names = ", ".join(r["Nombre"] for r in cur.fetchall())
+            api_error(f"La fecha elegida no está disponible para: {names}. Elegí otra fecha o un proveedor sugerido.", 409, "fecha")
 
         estimated_total, minimum_deposit = minimum_deposit_for(cur, tipoEvento, qty, base_id)
         if minimum_deposit > 0 and deposit_amount + 0.001 < minimum_deposit:
@@ -702,9 +808,15 @@ async def submit_request(
         )
         event_id = cur.lastrowid
         for item in service_items:
+            provider_id = int(item["proveedorId"])
             cur.execute(
                 "INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)",
-                (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])),
+                (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, provider_id),
+            )
+            detail = item.get("detalle") or {}
+            cur.execute(
+                "INSERT INTO EventoProveedorDetalle (IDEvento,DNIoCUIT,CUIT,Detalle) VALUES (%s,%s,%s,%s)",
+                (event_id, user_id, provider_id, json.dumps(detail, ensure_ascii=False)),
             )
         if fotosReferencia:
             folder = f"events/{event_id}_{user_id}"
@@ -737,13 +849,19 @@ def my_events(identity=Depends(current_identity)):
         events = []
         for e in cur.fetchall():
             cur.execute(
-                "SELECT p.CUIT,p.Nombre,p.Categoria,ep.Observaciones FROM Evento_Proveedor ep JOIN Proveedor p ON p.CUIT=ep.CUIT WHERE ep.IDEvento=%s AND ep.DNIoCUIT=%s ORDER BY p.Nombre",
+                "SELECT p.CUIT,p.Nombre,p.Categoria,ep.Observaciones,d.Detalle FROM Evento_Proveedor ep "
+                "JOIN Proveedor p ON p.CUIT=ep.CUIT "
+                "LEFT JOIN EventoProveedorDetalle d ON d.IDEvento=ep.IDEvento AND d.DNIoCUIT=ep.DNIoCUIT AND d.CUIT=ep.CUIT "
+                "WHERE ep.IDEvento=%s AND ep.DNIoCUIT=%s ORDER BY p.Nombre",
                 (e["IDEvento"], user_id),
             )
-            providers = [
-                {"cuit": r["CUIT"], "id": str(r["CUIT"]), "name": r["Nombre"], "category": r["Categoria"], "observaciones": r["Observaciones"]}
-                for r in cur.fetchall()
-            ]
+            providers = []
+            for r in cur.fetchall():
+                try:
+                    detail = json.loads(r["Detalle"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    detail = {}
+                providers.append({"cuit": r["CUIT"], "id": str(r["CUIT"]), "name": r["Nombre"], "category": r["Categoria"], "observaciones": r["Observaciones"], "detail": detail})
             cur.execute("SELECT Monto,Metodo,Estado,Fecha FROM PagoSena WHERE IDEvento=%s AND Usuario=%s LIMIT 1", (e["IDEvento"], user_id))
             payment = cur.fetchone()
             days_until = (e["FechaEvento"] - date.today()).days
@@ -848,6 +966,10 @@ def update_event(event_id: int, payload: EventUpdateIn, identity=Depends(current
             provider_ids.append(int(pid))
         if len(provider_ids) != len(set(provider_ids)):
             api_error("No podés seleccionar el mismo proveedor dos veces.", 422, "servicios")
+        conflicts = provider_conflicts(cur, provider_ids, event_date, exclude_event_id=event_id)
+        if conflicts:
+            cur.execute(f"SELECT Nombre FROM Proveedor WHERE CUIT IN ({','.join(['%s'] * len(conflicts))})", conflicts)
+            api_error("La nueva fecha no está disponible para: " + ", ".join(r["Nombre"] for r in cur.fetchall()), 409, "fechaEvento")
         if provider_ids:
             placeholders = ",".join(["%s"] * len(provider_ids))
             cur.execute(f"SELECT CUIT FROM Proveedor WHERE Activo=1 AND CUIT IN ({placeholders})", provider_ids)
@@ -857,8 +979,11 @@ def update_event(event_id: int, payload: EventUpdateIn, identity=Depends(current
 
         cur.execute("UPDATE Evento SET FechaEvento=%s,FechaVisita=%s,Direccion=%s,UsaSalonArkenas=%s,IDSalon=%s WHERE IDEvento=%s AND DNIoCUIT=%s", (event_date, visit_date, address, int(payload.usaSalonArkenas), salon_id, event_id, user_id))
         cur.execute("DELETE FROM Evento_Proveedor WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
+        cur.execute("DELETE FROM EventoProveedorDetalle WHERE IDEvento=%s AND DNIoCUIT=%s", (event_id, user_id))
         for item in payload.servicios:
-            cur.execute("INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)", (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, int(item["proveedorId"])))
+            provider_id = int(item["proveedorId"])
+            cur.execute("INSERT INTO Evento_Proveedor (FechaRealizacion,Observaciones,IDEvento,DNIoCUIT,CUIT) VALUES (%s,%s,%s,%s,%s)", (event_date, str(item.get("observaciones", ""))[:255], event_id, user_id, provider_id))
+            cur.execute("INSERT INTO EventoProveedorDetalle (IDEvento,DNIoCUIT,CUIT,Detalle) VALUES (%s,%s,%s,%s)", (event_id, user_id, provider_id, json.dumps(item.get("detalle") or {}, ensure_ascii=False)))
     return {"ok": True, "id": event_id}
 
 
@@ -1209,6 +1334,48 @@ def provider_detail(cuit: int, identity=Depends(current_identity)):
         cur.execute("SELECT ID,Foto,Titulo,Nota FROM FotosProveedor WHERE CUIT=%s ORDER BY ID", (cuit,))
         photos = [{"id": r["ID"], "title": r["Titulo"] or "Trabajo", "note": r["Nota"] or "", "img": r["Foto"]} for r in cur.fetchall()]
     return {"id": str(p["CUIT"]), "cuit": p["CUIT"], "name": p["Nombre"], "category": p["Categoria"], "desc": p["DescProducto"], "works": photos, "correo": p["Correo"] or "", "usuario": p["UsuarioLogin"] or "", "stockInicial": p["StockInicial"]}
+
+
+class ProviderCalendarIn(BaseModel):
+    fechasNoDisponibles: list[str] = Field(default_factory=list)
+
+
+@app.get("/api/proveedores/{cuit}/calendario")
+def provider_calendar(cuit: int, identity=Depends(current_identity)):
+    actor_cuit = get_provider(identity)
+    if actor_cuit != cuit:
+        api_error("Solo podés consultar tu propio calendario.", 403)
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Fecha,Motivo FROM DisponibilidadProveedor WHERE CUIT=%s AND Fecha>=CURDATE() ORDER BY Fecha", (cuit,))
+        blocked = [{"date": r["Fecha"].isoformat(), "reason": r["Motivo"] or "No disponible"} for r in cur.fetchall()]
+        cur.execute(
+            "SELECT e.IDEvento,e.FechaEvento,e.Tipo,e.Tema,e.CantInvitados,e.Estado FROM Evento_Proveedor ep "
+            "JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT "
+            "WHERE ep.CUIT=%s AND e.Estado<>'CANCELADO' AND e.FechaEvento>=CURDATE() ORDER BY e.FechaEvento",
+            (cuit,),
+        )
+        events = [{"id": r["IDEvento"], "date": r["FechaEvento"].isoformat(), "type": r["Tipo"], "theme": r["Tema"] or "", "guests": r["CantInvitados"], "status": r["Estado"]} for r in cur.fetchall()]
+    return {"blocked": blocked, "events": events}
+
+
+@app.put("/api/proveedores/{cuit}/calendario")
+def update_provider_calendar(cuit: int, payload: ProviderCalendarIn, identity=Depends(current_identity)):
+    actor_cuit = get_provider(identity)
+    if actor_cuit != cuit:
+        api_error("Solo podés editar tu propio calendario.", 403)
+    dates = []
+    for raw in payload.fechasNoDisponibles:
+        parsed = parse_date(raw, "fechasNoDisponibles")
+        if parsed >= date.today():
+            dates.append(parsed)
+    dates = sorted(set(dates))
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM DisponibilidadProveedor WHERE CUIT=%s AND Fecha>=CURDATE()", (cuit,))
+        for d in dates:
+            cur.execute("INSERT INTO DisponibilidadProveedor (CUIT,Fecha,Motivo) VALUES (%s,%s,%s)", (cuit, d, "Marcado como no disponible por el proveedor"))
+    return {"ok": True, "fechasNoDisponibles": [d.isoformat() for d in dates]}
 
 
 @app.put("/api/proveedores/{cuit}")

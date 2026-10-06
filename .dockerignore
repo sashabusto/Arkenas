@@ -1,0 +1,13 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.pyc
+backend/python/.env
+backend/python/uploads/*
+!backend/python/uploads/**/.gitkeep
+frontend/dist
+*.zip
+README-local.md

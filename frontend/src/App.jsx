@@ -269,6 +269,16 @@ const providerUiIdFromCuit = (cuit) => {
   return entry ? entry[0] : String(cuit);
 };
 
+const providerServiceDetail = (provider, guestCount, current = {}) => {
+  const category = String(provider?.category || "").toLowerCase();
+  const guests = Math.max(1, Number(guestCount) || 1);
+  if (category.includes("catering")) return { mainLabel: "Mozos", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 20)), extraLabel: "Comidas especiales", extraQty: current.extraQty ?? 0 };
+  if (category.includes("entreten") || category.includes("anim")) return { mainLabel: "Animadores", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 40)), extraLabel: "Personajes / shows", extraQty: current.extraQty ?? 0 };
+  if (category.includes("sonido") || category.includes("dj")) return { mainLabel: "Técnicos / DJ", mainQty: current.mainQty ?? 1, extraLabel: "Equipos extra", extraQty: current.extraQty ?? 0 };
+  if (category.includes("decor") || category.includes("flor")) return { mainLabel: "Equipo de montaje", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 60)), extraLabel: "Ítems especiales", extraQty: current.extraQty ?? 0 };
+  return { mainLabel: "Personal / unidades", mainQty: current.mainQty ?? 1, extraLabel: "Extras", extraQty: current.extraQty ?? 0 };
+};
+
 const providerCuitFromUiId = (id) => {
   if (Object.prototype.hasOwnProperty.call(PROVIDER_CUITS, id)) return PROVIDER_CUITS[id];
   const n = Number(id);
@@ -440,6 +450,24 @@ const api = {
     return request("/api/fechas-no-disponibles");
   },
 
+  async getProviderAvailability(fecha, providerIds = []) {
+    const cuits = providerIds.map((id) => providerCuitFromUiId(id) ?? id).filter(Boolean).join(",");
+    if (!cuits) return { date: fecha || null, providers: {}, unavailableDates: {} };
+    const params = new URLSearchParams({ cuits });
+    if (fecha) params.set("fecha", fecha);
+    return request(`/api/disponibilidad-proveedores?${params.toString()}`);
+  },
+
+  async getProviderCalendar(providerId) {
+    const cuit = providerCuitFromUiId(providerId);
+    return request(`/api/proveedores/${cuit}/calendario`);
+  },
+
+  async saveProviderCalendar(providerId, fechasNoDisponibles) {
+    const cuit = providerCuitFromUiId(providerId);
+    return request(`/api/proveedores/${cuit}/calendario`, { method: "PUT", body: JSON.stringify({ fechasNoDisponibles }) });
+  },
+
   // GET /api/salones
   async getSalons(fecha, cantidad = 1) {
     const params = new URLSearchParams({
@@ -485,6 +513,7 @@ const api = {
     const servicios = (payload.servicios || []).map((item) => ({
       proveedorId: String(providerCuitFromUiId(item.proveedorId) ?? item.proveedorId),
       observaciones: item.observaciones || "",
+      detalle: item.detalle || {},
     }));
     fd.append("servicios", JSON.stringify(servicios));
 
@@ -523,9 +552,11 @@ const api = {
 
   // PUT /api/mis-eventos/:id
   async updateEvent(eventId, payload) {
-    const services = (payload.servicios || []).map((item) => ({
+    const sourceServices = Array.isArray(payload.servicios) ? payload.servicios : Object.entries(payload.servicios || {}).map(([proveedorId, v]) => ({ proveedorId, observaciones: v.obs || "", detalle: v.detail || {} }));
+    const services = sourceServices.map((item) => ({
       proveedorId: String(providerCuitFromUiId(item.proveedorId) ?? item.proveedorId),
       observaciones: String(item.observaciones || "").trim(),
+      detalle: item.detalle || {},
     }));
     return request(`/api/mis-eventos/${eventId}`, {
       method: "PUT",
@@ -903,7 +934,7 @@ function Modal({ onClose, label, children }) {
 
 /* ============================ CALENDARIO ============================ */
 
-function Calendar({ value, onChange, unavailable, minISO, maxISO }) {
+function Calendar({ value, onChange, unavailable, minISO, maxISO, warnings = new Set() }) {
   const now = new Date();
   const seed = value ? fromISO(value) : minISO ? fromISO(minISO) : now;
   const [cur, setCur] = useState({ y: seed.getFullYear(), m: seed.getMonth() });
@@ -931,14 +962,15 @@ function Calendar({ value, onChange, unavailable, minISO, maxISO }) {
           const booked = unavailable.has(iso);
           const out = iso < minISO || (maxISO && iso > maxISO);
           const sel = iso === value;
-          const cls = `cal-day${sel ? " sel" : ""}${booked ? " booked" : ""}${out && !booked ? " past" : ""}`;
+          const warning = warnings.has(iso);
+          const cls = `cal-day${sel ? " sel" : ""}${booked ? " booked" : ""}${warning && !booked ? " warning" : ""}${out && !booked ? " past" : ""}`;
           return (
             <button
               key={iso}
               className={cls}
               disabled={booked || out}
               aria-pressed={sel}
-              aria-label={`${fmtDate(iso)}${booked ? ", no disponible" : ""}`}
+              aria-label={`${fmtDate(iso)}${booked ? ", no disponible" : warning ? ", un proveedor seleccionado no está disponible" : ""}`}
               onClick={() => onChange(iso)}
             >
               {d}
@@ -950,6 +982,7 @@ function Calendar({ value, onChange, unavailable, minISO, maxISO }) {
         <span><i className="sw free" /> Disponible</span>
         <span><i className="sw booked" /> No disponible</span>
         <span><i className="sw sel" /> Elegido</span>
+        {warnings.size > 0 && <span><i className="sw warning" /> Proveedor ocupado</span>}
       </div>
     </div>
   );
@@ -1265,7 +1298,7 @@ function RequestForm({ data, seed, goto }) {
   const [tema, setTema] = useState(base ? base.theme : "");
   const [cantidadPersonas, setCantidadPersonas] = useState(base?.guests ? String(base.guests) : "");
   const [servicios, setServicios] = useState(() =>
-    base ? Object.fromEntries(base.services.map((id) => [id, { obs: "" }])) : {}
+    base ? Object.fromEntries(base.services.map((id) => [id, { obs: "", detail: {} }])) : {}
   );
   const [fotos, setFotos] = useState([]);
   const [fotoMsg, setFotoMsg] = useState("");
@@ -1283,6 +1316,8 @@ function RequestForm({ data, seed, goto }) {
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(null);
+  const [providerAvailability, setProviderAvailability] = useState({});
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const fileRef = useRef(null);
   const fotosRef = useRef([]);
   fotosRef.current = fotos;
@@ -1309,6 +1344,7 @@ function RequestForm({ data, seed, goto }) {
   useEffect(() => () => fotosRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
 
   const unavailable = useMemo(() => new Set(data.booked), [data.booked]);
+  const providerWarningDates = useMemo(() => { const all = Object.values(providerAvailability.__dates || {}).flat(); return new Set(all); }, [providerAvailability]);
   const tomorrow = toISO(addDays(1));
   const beforeEvent = fecha ? toISO(new Date(fromISO(fecha).getTime() - 86400000)) : null;
 
@@ -1337,6 +1373,18 @@ function RequestForm({ data, seed, goto }) {
     return () => { alive = false; };
   }, [usaSalon, fecha, cantidadPersonas]);
 
+  useEffect(() => {
+    let alive = true;
+    const selectedIds = Object.keys(servicios);
+    if (!selectedIds.length) { setProviderAvailability({}); return undefined; }
+    setAvailabilityBusy(true);
+    api.getProviderAvailability(fecha || null, selectedIds)
+      .then((r) => { if (alive) setProviderAvailability({ ...(r.providers || {}), __dates: r.unavailableDates || {} }); })
+      .catch(() => { if (alive) setProviderAvailability({}); })
+      .finally(() => { if (alive) setAvailabilityBusy(false); });
+    return () => { alive = false; };
+  }, [fecha, Object.keys(servicios).sort().join("|")]);
+
   const addFiles = (list) => {
     const msgs = [];
     const next = [...fotos];
@@ -1358,11 +1406,12 @@ function RequestForm({ data, seed, goto }) {
   const toggleServicio = (id) => {
     setServicios((s) => {
       const n = { ...s };
-      if (n[id]) delete n[id]; else n[id] = { obs: "" };
+      if (n[id]) delete n[id]; else n[id] = { obs: "", detail: {} };
       return n;
     });
     setErr((e) => ({ ...e, servicios: undefined }));
   };
+  const setServicioDetalle = (id, key, value) => setServicios((s) => ({ ...s, [id]: { ...s[id], detail: { ...(s[id]?.detail || {}), [key]: value } } }));
   const setCampo = (id, k, v) => setServicios((s) => ({ ...s, [id]: { ...s[id], [k]: v } }));
 
   const pickFecha = (iso) => {
@@ -1409,6 +1458,7 @@ function RequestForm({ data, seed, goto }) {
         servicios: Object.entries(servicios).map(([proveedorId, v]) => ({
           proveedorId,
           observaciones: v.obs.trim(),
+          detalle: providerServiceDetail(data.providers.find((p) => p.id === proveedorId), cantidadPersonas, v.detail || {}),
         })),
         quiereFotografia: fotografia,
         fechaEvento: fecha,
@@ -1537,14 +1587,16 @@ function RequestForm({ data, seed, goto }) {
                     <span className="muted small block">{p.category}. {p.desc}</span>
                   </span>
                 </button>
-                {on && (
-                  <div className="svc-body">
-                    <div className="field">
-                      <label htmlFor={`o-${p.id}`}>Observaciones</label>
-                      <textarea id={`o-${p.id}`} className="input textarea" rows={3} placeholder={p.obsHint} value={servicios[p.id].obs} onChange={(e) => setCampo(p.id, "obs", e.target.value)} />
-                    </div>
-                  </div>
-                )}
+                {on && (() => {
+                  const d = providerServiceDetail(p, cantidadPersonas, servicios[p.id].detail || {});
+                  const status = providerAvailability[String(p.cuit)];
+                  return <div className="svc-body svc-detail-grid">
+                    <div className="field"><label>{d.mainLabel}</label><input className="input" type="number" min="0" value={d.mainQty} onChange={(e) => setServicioDetalle(p.id, "mainQty", Number(e.target.value))} /></div>
+                    <div className="field"><label>{d.extraLabel}</label><input className="input" type="number" min="0" value={d.extraQty} onChange={(e) => setServicioDetalle(p.id, "extraQty", Number(e.target.value))} /></div>
+                    <div className="field svc-notes"><label htmlFor={`o-${p.id}`}>Observaciones</label><textarea id={`o-${p.id}`} className="input textarea" rows={3} placeholder={p.obsHint} value={servicios[p.id].obs} onChange={(e) => setCampo(p.id, "obs", e.target.value)} /></div>
+                    {fecha && status && !status.available && <div className="availability-warning"><b>{p.name} no está disponible el {fmtDate(fecha)}.</b>{status.alternatives?.length ? <span> Te sugerimos: {status.alternatives.map((x) => x.name).join(", ")}.</span> : <span> No encontramos una alternativa de la misma categoría para ese día.</span>}</div>}
+                  </div>;
+                })()}
               </div>
             );
           })}
@@ -1558,8 +1610,9 @@ function RequestForm({ data, seed, goto }) {
       <section className="fblock" id="campo-fecha">
         <h2>Fecha del evento <span className="req">Obligatorio</span></h2>
         <p className="hint">Los días en gris ya están reservados.</p>
-        <Calendar value={fecha} onChange={pickFecha} unavailable={unavailable} minISO={tomorrow} />
+        <Calendar value={fecha} onChange={pickFecha} unavailable={unavailable} warnings={providerWarningDates} minISO={tomorrow} />
         {fecha && <p className="picked">Elegiste el {fmtDate(fecha)}.</p>}
+        {availabilityBusy && <p className="hint">Verificando disponibilidad de los proveedores seleccionados…</p>}
         {err.fecha && <p className="msg-err" role="alert">{err.fecha}</p>}
 
         <div style={{ marginTop: "1.6rem" }}>
@@ -1626,6 +1679,10 @@ function RequestForm({ data, seed, goto }) {
             Presupuesto estimado: <b>{money(estimatedTotal)}</b> · Seña mínima (20%): <b>{money(minimumDeposit)}</b>.
           </div>
         )}
+        {Object.keys(servicios).length > 0 && <div className="payment-breakdown">
+          <strong>¿Qué estás contratando con cada proveedor?</strong>
+          {Object.entries(servicios).map(([id, v]) => { const p = data.providers.find((x) => x.id === id); if (!p) return null; const d = providerServiceDetail(p, cantidadPersonas, v.detail || {}); return <div className="pay-provider" key={id}><b>{p.name}</b><span>{d.mainQty} {d.mainLabel.toLowerCase()} · {d.extraQty} {d.extraLabel.toLowerCase()}{v.obs?.trim() ? ` · ${v.obs.trim()}` : ""}</span></div>; })}
+        </div>}
         <div className="field">
           <label htmlFor="monto-sena">Importe de la seña</label>
           <input id="monto-sena" className={`input${err.montoSena ? " err" : ""}`} type="number" min={minimumDeposit || 0.01} step="0.01" value={montoSena} onChange={(e) => { setMontoSena(e.target.value); setErr((e0) => ({ ...e0, montoSena: undefined })); }} placeholder={minimumDeposit ? String(minimumDeposit) : "Ej: 150000"} />
@@ -1706,13 +1763,13 @@ function MyEventsPage({ data }) {
       salonId: event.salon ? String(event.salon.id || "") : "",
       direccionEvento: event.usesArkenasSalon ? "" : event.address || "",
       fechaVisitaSalon: event.usesArkenasSalon ? "" : event.visitDate || "",
-      servicios: Object.fromEntries((event.providers || []).map((p) => [providerUiIdFromCuit(p.cuit), { obs: p.observaciones || "" }])),
+      servicios: Object.fromEntries((event.providers || []).map((p) => [providerUiIdFromCuit(p.cuit), { obs: p.observaciones || "", detail: p.detail || {} }])),
     });
   };
 
   const toggleProvider = (id) => setEditForm((f) => {
     const servicios = { ...(f?.servicios || {}) };
-    if (servicios[id]) delete servicios[id]; else servicios[id] = { obs: "" };
+    if (servicios[id]) delete servicios[id]; else servicios[id] = { obs: "", detail: {} };
     return { ...f, servicios };
   });
 
@@ -1796,7 +1853,7 @@ function MyEventsPage({ data }) {
             </dl>
             <div className="event-services">
               <strong>Proveedores</strong>
-              {event.providers?.length ? <ul>{event.providers.map((p) => <li key={p.cuit}>{p.name}{p.observaciones ? ` · ${p.observaciones}` : ""}</li>)}</ul> : <p className="muted">Todavía no seleccionaste proveedores.</p>}
+              {event.providers?.length ? <ul>{event.providers.map((p) => { const d=p.detail||{}; return <li key={p.cuit}><b>{p.name}</b>{d.mainLabel ? ` · ${d.mainQty || 0} ${String(d.mainLabel).toLowerCase()}` : ""}{d.extraLabel ? ` · ${d.extraQty || 0} ${String(d.extraLabel).toLowerCase()}` : ""}{p.observaciones ? ` · ${p.observaciones}` : ""}</li>; })}</ul> : <p className="muted">Todavía no seleccionaste proveedores.</p>}
             </div>
             <div className="row">
               {event.canEdit && <button className="btn btn-outline btn-sm" onClick={() => startEdit(event)}>Modificar</button>}
@@ -1968,6 +2025,10 @@ function AccountPage({ onDeleted }) {
 
 function ProvidersPage({ data, user, onAddComment }) {
   const providers = data.providers;
+  const [categoryFilter, setCategoryFilter] = useState("Todos");
+  const [search, setSearch] = useState("");
+  const categories = ["Todos", ...Array.from(new Set(providers.map((p) => p.category).filter(Boolean))).sort()];
+  const shownProviders = providers.filter((p) => (categoryFilter === "Todos" || p.category === categoryFilter) && (!search.trim() || `${p.name} ${p.category} ${p.desc}`.toLowerCase().includes(search.trim().toLowerCase())));
   const comments = data.comments;
 
   const avgFor = (id) => {
@@ -1981,8 +2042,14 @@ function ProvidersPage({ data, user, onAddComment }) {
     <div className="wrap">
       <h1 className="page-title">Proveedores y comentarios</h1>
       <p className="sec-sub">Conocé a los proveedores con los que trabajamos y lo que cuentan las familias y empresas que ya organizaron su evento con Arkenas.</p>
+      <div className="provider-filters">
+        <input className="input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar proveedor o servicio…" aria-label="Buscar proveedores" />
+        <select className="input" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} aria-label="Filtrar por categoría">
+          {categories.map((c) => <option key={c} value={c}>{c === "Todos" ? "Todas las categorías" : c}</option>)}
+        </select>
+      </div>
 
-      {providers.map((p) => {
+      {shownProviders.map((p) => {
         const r = avgFor(p.id);
         return (
           <article className="prov" key={p.id}>
@@ -2112,6 +2179,23 @@ function GeneralReviewForm({ user, providers, onPost }) {
 
 /* ============================ PANEL DE PROVEEDOR ============================ */
 
+function ProviderAvailabilityCalendar({ blocked, events, onToggle, disabled, value, onSelect }) {
+  const minISO = toISO(new Date());
+  const now = new Date();
+  const [cur, setCur] = useState({ y: now.getFullYear(), m: now.getMonth() });
+  const first = new Date(cur.y, cur.m, 1);
+  const offset = (first.getDay() + 6) % 7;
+  const total = new Date(cur.y, cur.m + 1, 0).getDate();
+  const cells = [...Array(offset).fill(null), ...Array.from({ length: total }, (_, k) => k + 1)];
+  const shift = (n) => setCur(({ y, m }) => { const d = new Date(y, m + n, 1); return { y: d.getFullYear(), m: d.getMonth() }; });
+  const title = first.toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+  return <div className="cal provider-cal">
+    <div className="cal-head"><button className="icon-btn" onClick={() => shift(-1)}>‹</button><strong>{title.charAt(0).toUpperCase() + title.slice(1)}</strong><button className="icon-btn" onClick={() => shift(1)}>›</button></div>
+    <div className="cal-grid">{["Lu","Ma","Mi","Ju","Vi","Sa","Do"].map((d) => <span className="cal-dow" key={d}>{d}</span>)}{cells.map((d,i) => { if (!d) return <span key={`e${i}`} />; const iso=toISO(new Date(cur.y,cur.m,d)); const past=iso<minISO; const hasEvent=events.has(iso); const isBlocked=blocked.has(iso); const cls=`cal-day${value===iso?" sel":""}${hasEvent?" event-day":""}${isBlocked?" provider-blocked":""}${past?" past":""}`; return <button key={iso} className={cls} disabled={disabled||past} onClick={() => { onSelect(iso); if (!hasEvent) onToggle(iso); }} title={hasEvent?"Evento contratado":isBlocked?"No disponible - tocar para liberar":"Disponible - tocar para bloquear"}>{d}</button>; })}</div>
+    <div className="cal-legend"><span><i className="sw free"/>Disponible</span><span><i className="sw provider-blocked"/>No disponible</span><span><i className="sw event-day"/>Evento contratado</span></div>
+  </div>;
+}
+
 function ProviderDashboard({ providerAcc, data, onUpdate }) {
   const provider = data.providers.find((p) => p.id === providerAcc.providerId) || { id: providerAcc.providerId, name: providerAcc.name, category: providerAcc.category || "", desc: providerAcc.desc || "", works: [] };
   const [name, setName] = useState(providerAcc.name || provider.name || "");
@@ -2123,11 +2207,31 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
   const [uploadMsg, setUploadMsg] = useState("");
+  const [calendarData, setCalendarData] = useState({ blocked: [], events: [] });
+  const [calendarValue, setCalendarValue] = useState("");
+  const [calendarBusy, setCalendarBusy] = useState(false);
   const fileRef = useRef(null);
   const worksRef = useRef([]);
   worksRef.current = works;
 
   useEffect(() => () => worksRef.current.forEach((w) => w.blob && URL.revokeObjectURL(w.img)), []);
+
+  const loadCalendar = async () => {
+    setCalendarBusy(true);
+    try { setCalendarData(await api.getProviderCalendar(provider.id)); }
+    catch (x) { setUploadMsg(x.message || "No pudimos cargar el calendario."); }
+    finally { setCalendarBusy(false); }
+  };
+  useEffect(() => { loadCalendar(); }, [provider.id]);
+  const blockedSet = useMemo(() => new Set((calendarData.blocked || []).map((x) => x.date)), [calendarData]);
+  const eventSet = useMemo(() => new Set((calendarData.events || []).map((x) => x.date)), [calendarData]);
+  const toggleUnavailableDate = async (iso) => {
+    const next = new Set(blockedSet);
+    if (next.has(iso)) next.delete(iso); else next.add(iso);
+    setCalendarBusy(true);
+    try { await api.saveProviderCalendar(provider.id, Array.from(next).sort()); await loadCalendar(); }
+    catch (x) { setUploadMsg(x.message || "No pudimos actualizar la disponibilidad."); setCalendarBusy(false); }
+  };
 
   const addPhotos = (files) => {
     const msgs = [];
@@ -2195,6 +2299,16 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
         <h2>Descripción</h2>
         <p className="hint">Contá en pocas líneas qué hacés y qué te distingue.</p>
         <textarea className="input textarea" rows={3} value={desc} onChange={(e) => { setDesc(e.target.value); setOk(false); }} aria-label="Descripción del proveedor" />
+      </section>
+
+      <section className="fblock">
+        <h2>Calendario de disponibilidad</h2>
+        <p className="hint">Marcá los días en los que no podés trabajar. Los eventos ya contratados aparecen en violeta y no se pueden liberar desde acá.</p>
+        <ProviderAvailabilityCalendar blocked={blockedSet} events={eventSet} onToggle={toggleUnavailableDate} disabled={calendarBusy} value={calendarValue} onSelect={setCalendarValue} />
+        {calendarValue && <div className="calendar-detail">
+          {(calendarData.events || []).filter((e) => e.date === calendarValue).map((e) => <div key={e.id}><b>Evento #{e.id}</b> · {e.type}{e.theme ? ` · ${e.theme}` : ""}{e.guests ? ` · ${e.guests} invitados` : ""} · {e.status}</div>)}
+          {(calendarData.blocked || []).some((x) => x.date === calendarValue) && <div><b>No disponible:</b> marcado por vos.</div>}
+        </div>}
       </section>
 
       <section className="fblock">
@@ -2697,6 +2811,7 @@ const CSS = `
 .ark .cal-day:hover:not(:disabled){background:var(--uva);color:#fff}
 .ark .cal-day.sel{background:var(--peonia);color:#fff}
 .ark .cal-day.booked{background:var(--gris);color:#7C7689;text-decoration:line-through}
+.ark .cal-day.warning,.ark .sw.warning{background:#F0B35A;color:#4E2B00}
 .ark .cal-day.past{background:transparent;color:#B5AEC3}
 .ark .cal-legend{display:flex;gap:1rem;flex-wrap:wrap;margin-top:.9rem;font-size:.82rem;color:var(--suave)}
 .ark .cal-legend span{display:flex;align-items:center;gap:.4rem}
@@ -2704,6 +2819,20 @@ const CSS = `
 .ark .sw.free{background:var(--lila);border:1px solid var(--linea)}
 .ark .sw.booked{background:var(--gris)}
 .ark .sw.sel{background:var(--peonia)}
+
+
+.ark .provider-filters{display:grid;grid-template-columns:2fr 1fr;gap:.8rem;margin:1.2rem 0 1.5rem}
+.ark .svc-detail-grid{grid-template-columns:1fr 1fr}
+.ark .svc-notes{grid-column:1/-1}
+.ark .availability-warning{grid-column:1/-1;background:#FFF3E8;border:1px solid #F2B56B;border-radius:12px;padding:.8rem 1rem;color:#6D3B00}
+.ark .payment-breakdown{background:#fff;border:1px solid var(--linea);border-radius:14px;padding:1rem;margin:1rem 0}
+.ark .pay-provider{display:flex;justify-content:space-between;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--linea)}
+.ark .pay-provider:last-child{border-bottom:0}
+.ark .pay-provider span{color:var(--suave);text-align:right}
+.ark .cal-day.provider-blocked,.ark .sw.provider-blocked{background:#F0B35A;color:#4E2B00;text-decoration:none}
+.ark .cal-day.event-day,.ark .sw.event-day{background:#7950B8;color:#fff;text-decoration:none}
+.ark .calendar-detail{margin-top:.8rem;background:var(--lila);border-radius:12px;padding:.8rem 1rem}
+@media(max-width:700px){.ark .provider-filters,.ark .svc-detail-grid{grid-template-columns:1fr}.ark .pay-provider{display:block}.ark .pay-provider span{display:block;text-align:left;margin-top:.2rem}}
 
 /* Proveedores */
 .ark .prov{padding:2.4rem 0;border-top:1px solid var(--linea)}

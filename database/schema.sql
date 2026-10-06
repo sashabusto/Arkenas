@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS Proveedor (
     UNIQUE KEY uq_proveedor_usuario_login (UsuarioLogin)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS DisponibilidadProveedor (
+    CUIT BIGINT NOT NULL,
+    Fecha DATE NOT NULL,
+    Motivo VARCHAR(180) NULL,
+    PRIMARY KEY (CUIT, Fecha),
+    KEY idx_disp_proveedor_fecha (Fecha, CUIT),
+    CONSTRAINT fk_disp_proveedor
+        FOREIGN KEY (CUIT) REFERENCES Proveedor(CUIT) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS FotosProveedor (
     ID INT NOT NULL AUTO_INCREMENT,
     Foto VARCHAR(255) NOT NULL,
@@ -135,6 +145,18 @@ CREATE TABLE IF NOT EXISTS Evento_Proveedor (
         FOREIGN KEY (IDEvento, DNIoCUIT) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE,
     CONSTRAINT fk_evento_proveedor_proveedor
         FOREIGN KEY (CUIT) REFERENCES Proveedor(CUIT)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS EventoProveedorDetalle (
+    IDEvento INT NOT NULL,
+    DNIoCUIT BIGINT NOT NULL,
+    CUIT BIGINT NOT NULL,
+    Detalle TEXT NOT NULL,
+    PRIMARY KEY (IDEvento, DNIoCUIT, CUIT),
+    CONSTRAINT fk_evento_proveedor_detalle_evento
+        FOREIGN KEY (IDEvento, DNIoCUIT) REFERENCES Evento(IDEvento, DNIoCUIT) ON DELETE CASCADE,
+    CONSTRAINT fk_evento_proveedor_detalle_proveedor
+        FOREIGN KEY (CUIT) REFERENCES Proveedor(CUIT) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS FotosEvento (

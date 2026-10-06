@@ -1,0 +1,13 @@
+{
+  "name": "arkenas-fullstack",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix frontend install --no-audit --no-fund && npm --prefix frontend run build && npm --prefix gateway-node install --no-audit --no-fund",
+    "start": "npm --prefix gateway-node start",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:gateway": "npm --prefix gateway-node run dev",
+    "db:up": "docker compose up -d mysql",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down -v"
+  }
+}

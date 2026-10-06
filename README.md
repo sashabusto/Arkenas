@@ -48,3 +48,7 @@ Las tablas `PagoSena` y `Soporte` se incorporan al esquema MySQL y también se c
 El repositorio conserva `render.yaml` en la raíz y usa un único Web Service Docker. `autoDeployTrigger: commit` hace que Render vuelva a desplegar cuando cambia la rama vinculada; el primer despliegue se realiza desde Render conectando el repositorio de GitHub y el Blueprint.
 
 Completá en Render las variables marcadas como `sync: false` (MySQL/TiDB y Resend). En la configuración actual `AUTO_INIT_DB=false`, por lo que `database/schema.sql` debe haber sido ejecutado al menos una vez. El arranque crea de forma idempotente las tablas nuevas `PagoSena` y `Soporte`. `render.yaml` deja `CREATE_DEMO_ACCOUNTS=true` para que las cuentas de prueba queden disponibles automáticamente; al terminar la demo conviene cambiarlo a `false`.
+
+
+## Alta de administradores
+El registro de una cuenta de administrador usa el código configurado en la variable de entorno `ADMIN_REGISTRATION_CODE`. En Render: **Dashboard > arkenas > Environment > ADMIN_REGISTRATION_CODE**. Para desarrollo local, `.env.example` propone `ARKENAS-ADMIN-2026`; en producción conviene usar otro valor privado.
