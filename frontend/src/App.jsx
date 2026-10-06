@@ -1620,7 +1620,7 @@ function RequestForm({ data, seed, goto }) {
 
       <section className="fblock" id="campo-pago">
         <h2>Seña del evento <span className="req">Obligatorio</span></h2>
-        <p className="hint">Registrá el pago inicial para confirmar la solicitud. La seña mínima es el <b>20% del presupuesto estimado</b>. En esta versión académica el pago es simulado: los datos sensibles de la tarjeta se validan en el navegador y no se guardan en la base de datos.</p>
+        <p className="hint">Registrá el pago inicial para confirmar la solicitud. La seña mínima es el <b>20% del presupuesto estimado</b>. El pago es simulado: los datos sensibles de la tarjeta se validan en el navegador y no se guardan en la base de datos.</p>
         {estimatedTotal > 0 && (
           <div className="notice">
             Presupuesto estimado: <b>{money(estimatedTotal)}</b> · Seña mínima (20%): <b>{money(minimumDeposit)}</b>.
