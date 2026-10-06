@@ -54,3 +54,5 @@ services:
         value: "6"
       - key: MAX_SUGGESTION_PHOTOS
         value: "6"
+      - key: "ADMIN_REGISTRATION_CODE"
+        value: "123456"
