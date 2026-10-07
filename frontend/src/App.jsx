@@ -281,6 +281,211 @@ const providerServiceDetail = (provider, guestCount, current = {}) => {
   return { mainLabel: "Personal / unidades", mainQty: current.mainQty ?? 1, extraLabel: "Extras", extraQty: current.extraQty ?? 0 };
 };
 
+const PROVIDER_PRICES = {
+  Catering: {
+    base: 120000,
+    mozo: 25000,
+    comidaEspecial: 12000,
+  },
+
+  Entretenimiento: {
+    base: 100000,
+    animador: 30000,
+    personaje: 40000,
+  },
+
+  Sonido: {
+    base: 90000,
+    tecnico: 30000,
+    equipo: 45000,
+  },
+
+  Decoración: {
+    base: 110000,
+    montaje: 28000,
+    extra: 20000,
+  },
+
+  "Tortas y Candy Bar": {
+    base: 80000,
+    porcion: 3500,
+    productoEspecial: 15000,
+  },
+};
+
+function calculateProviderPrice(provider, detail = {}) {
+  const prices = PROVIDER_PRICES[provider.category];
+
+  if (!prices) {
+    return {
+      base: Number(provider.price || 0),
+      extras: [],
+      total: Number(provider.price || 0),
+    };
+  }
+
+  let total = prices.base;
+  const extras = [];
+
+  if (provider.category === "Catering") {
+    const mozos = Number(detail.mozos || 0);
+    const especiales = Number(detail.comidasEspeciales || 0);
+
+    if (mozos > 0) {
+      const subtotal = mozos * prices.mozo;
+
+      extras.push({
+        label: `${mozos} mozos`,
+        unitPrice: prices.mozo,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+
+    if (especiales > 0) {
+      const subtotal = especiales * prices.comidaEspecial;
+
+      extras.push({
+        label: `${especiales} comidas especiales`,
+        unitPrice: prices.comidaEspecial,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+  }
+
+  if (provider.category === "Entretenimiento") {
+    const animadores = Number(detail.animadores || 0);
+    const personajes = Number(detail.personajes || 0);
+
+    if (animadores > 0) {
+      const subtotal = animadores * prices.animador;
+
+      extras.push({
+        label: `${animadores} animadores`,
+        unitPrice: prices.animador,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+
+    if (personajes > 0) {
+      const subtotal = personajes * prices.personaje;
+
+      extras.push({
+        label: `${personajes} personajes`,
+        unitPrice: prices.personaje,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+  }
+
+  if (provider.category === "Sonido") {
+    const tecnicos = Number(detail.tecnicos || 0);
+    const equipos = Number(detail.equipos || 0);
+
+    if (tecnicos > 0) {
+      const subtotal = tecnicos * prices.tecnico;
+
+      extras.push({
+        label: `${tecnicos} técnicos`,
+        unitPrice: prices.tecnico,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+
+    if (equipos > 0) {
+      const subtotal = equipos * prices.equipo;
+
+      extras.push({
+        label: `${equipos} equipos`,
+        unitPrice: prices.equipo,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+  }
+
+  if (provider.category === "Decoración") {
+    const montaje = Number(detail.montaje || detail.equipoMontaje || 0);
+    const extrasDecoracion = Number(detail.extras || 0);
+
+    if (montaje > 0) {
+      const subtotal = montaje * prices.montaje;
+
+      extras.push({
+        label: `${montaje} personas de montaje`,
+        unitPrice: prices.montaje,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+
+    if (extrasDecoracion > 0) {
+      const subtotal = extrasDecoracion * prices.extra;
+
+      extras.push({
+        label: `${extrasDecoracion} extras de decoración`,
+        unitPrice: prices.extra,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+  }
+
+  if (provider.category === "Tortas y Candy Bar") {
+    const porciones = Number(detail.porciones || 0);
+    const especiales = Number(detail.productosEspeciales || 0);
+
+    if (porciones > 0) {
+      const subtotal = porciones * prices.porcion;
+
+      extras.push({
+        label: `${porciones} porciones`,
+        unitPrice: prices.porcion,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+
+    if (especiales > 0) {
+      const subtotal = especiales * prices.productoEspecial;
+
+      extras.push({
+        label: `${especiales} productos especiales`,
+        unitPrice: prices.productoEspecial,
+        subtotal,
+      });
+
+      total += subtotal;
+    }
+  }
+
+  return {
+    base: prices.base,
+    extras,
+    total,
+  };
+}
+
+const formatPrice = (value) =>
+  new Intl.NumberFormat("es-AR", {
+    style: "currency",
+    currency: "ARS",
+    maximumFractionDigits: 0,
+  }).format(Number(value || 0));
+
 const providerCuitFromUiId = (id) => {
   if (Object.prototype.hasOwnProperty.call(PROVIDER_CUITS, id)) return PROVIDER_CUITS[id];
   const n = Number(id);
@@ -1361,6 +1566,33 @@ function RequestForm({ data, seed, goto }) {
   const unavailable = useMemo(() => new Set(data.booked), [data.booked]);
   const providerDates = providerAvailability.__dates || {};
 
+  const providerPaymentDetails = useMemo(() => {
+    return Object.keys(servicios)
+      .map((id) => {
+        const provider = data.providers.find((p) => p.id === id);
+
+        if (!provider) return null;
+
+        const detail = servicios[id]?.detail || {};
+
+        const pricing = calculateProviderPrice(provider, detail);
+
+        return {
+          provider,
+          detail,
+          pricing,
+        };
+      })
+      .filter(Boolean);
+  }, [servicios, data.providers]);
+
+  const providersTotal = useMemo(() => {
+    return providerPaymentDetails.reduce(
+      (sum, item) => sum + item.pricing.total,
+      0
+    );
+  }, [providerPaymentDetails]);
+
   const providerWarningDates = useMemo(() => {
     const dates = new Set();
 
@@ -1841,21 +2073,70 @@ function RequestForm({ data, seed, goto }) {
             Presupuesto estimado: <b>{money(estimatedTotal)}</b> · Seña mínima (20%): <b>{money(minimumDeposit)}</b>.
           </div>
         )}
-        {Object.keys(servicios).length > 0 && <div className="payment-breakdown">
-          <div className="payment-breakdown-head">
-            <div><strong>Detalle incluido en tu contratación</strong><span className="muted small block">La seña confirma el evento completo; acá queda registrado qué aporta cada proveedor.</span></div>
-            <span className="payment-badge">{Object.keys(servicios).length} proveedor{Object.keys(servicios).length === 1 ? "" : "es"}</span>
+        {providerPaymentDetails.length > 0 && (
+          <div className="payment-breakdown">
+            <div className="payment-breakdown-head">
+              <div>
+                <strong>Detalle incluido en tu contratación</strong>
+                <span className="muted small block">
+                  La seña confirma el evento completo; acá podés ver qué aporta cada proveedor y cuánto cuesta.
+                </span>
+              </div>
+
+              <span className="payment-badge">
+                {providerPaymentDetails.length} proveedor
+                {providerPaymentDetails.length === 1 ? "" : "es"}
+              </span>
+            </div>
+
+            {providerPaymentDetails.map(({ provider, pricing, detail }) => (
+              <div className="pay-provider" key={provider.id}>
+                <div className="payment-provider-header">
+                  <div>
+                    <b>{provider.name}</b>
+                    <span className="muted small block">
+                      {provider.category}
+                    </span>
+                  </div>
+
+                  <strong>{formatPrice(pricing.total)}</strong>
+                </div>
+
+                <div className="pay-provider-detail">
+                  <span>
+                    Servicio base: <b>{formatPrice(pricing.base)}</b>
+                  </span>
+
+                  {pricing.extras.map((item, index) => (
+                    <span key={`${provider.id}-${index}`}>
+                      {item.label} · {formatPrice(item.unitPrice)} c/u ·{" "}
+                      <b>{formatPrice(item.subtotal)}</b>
+                    </span>
+                  ))}
+
+                  {servicios[provider.id]?.obs?.trim() && (
+                    <span className="small">
+                      Observación: {servicios[provider.id].obs.trim()}
+                    </span>
+                  )}
+                </div>
+
+                <div className="payment-provider-total">
+                  <strong>Subtotal {provider.name}</strong>
+                  <strong>{formatPrice(pricing.total)}</strong>
+                </div>
+              </div>
+            ))}
+
+            <div className="payment-grand-total">
+              <span>
+                <strong>Total proveedores</strong>
+              </span>
+
+              <strong>{formatPrice(providersTotal)}</strong>
+            </div>
           </div>
-          {Object.entries(servicios).map(([id, v]) => {
-            const p = data.providers.find((x) => x.id === id);
-            if (!p) return null;
-            const d = providerServiceDetail(p, cantidadPersonas, v.detail || {});
-            return <div className="pay-provider" key={id}>
-              <div><b>{p.name}</b><span className="muted small block">{p.category}</span></div>
-              <div className="pay-provider-detail"><span><b>{d.mainQty}</b> {d.mainLabel.toLowerCase()}</span><span><b>{d.extraQty}</b> {d.extraLabel.toLowerCase()}</span>{v.obs?.trim() && <span className="small">Observación: {v.obs.trim()}</span>}</div>
-            </div>;
-          })}
-        </div>}
+        )}
         <div className="field">
           <label htmlFor="monto-sena">Importe de la seña</label>
           <input id="monto-sena" className={`input${err.montoSena ? " err" : ""}`} type="number" min={minimumDeposit || 0.01} step="0.01" value={montoSena} onChange={(e) => { setMontoSena(e.target.value); setErr((e0) => ({ ...e0, montoSena: undefined })); }} placeholder={minimumDeposit ? String(minimumDeposit) : "Ej: 150000"} />
