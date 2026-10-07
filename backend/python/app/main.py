@@ -1350,12 +1350,25 @@ def provider_calendar(cuit: int, identity=Depends(current_identity)):
         cur.execute("SELECT Fecha,Motivo FROM DisponibilidadProveedor WHERE CUIT=%s AND Fecha>=CURDATE() ORDER BY Fecha", (cuit,))
         blocked = [{"date": r["Fecha"].isoformat(), "reason": r["Motivo"] or "No disponible"} for r in cur.fetchall()]
         cur.execute(
-            "SELECT e.IDEvento,e.FechaEvento,e.Tipo,e.Tema,e.CantInvitados,e.Estado FROM Evento_Proveedor ep "
+            "SELECT e.IDEvento,e.FechaEvento,e.Tipo,e.Tema,e.CantInvitados,e.Estado,e.Direccion,e.IDSalon,"
+            "u.Nombre AS ClienteNombre,s.Nombre AS SalonNombre FROM Evento_Proveedor ep "
             "JOIN Evento e ON e.IDEvento=ep.IDEvento AND e.DNIoCUIT=ep.DNIoCUIT "
-            "WHERE ep.CUIT=%s AND e.Estado<>'CANCELADO' AND e.FechaEvento>=CURDATE() ORDER BY e.FechaEvento",
+            "JOIN Usuario u ON u.DNIoCUIT=e.DNIoCUIT "
+            "LEFT JOIN Salon s ON s.IDSalon=e.IDSalon "
+            "WHERE ep.CUIT=%s AND e.Estado<>'CANCELADO' AND e.FechaEvento>=CURDATE() ORDER BY e.FechaEvento,e.IDEvento",
             (cuit,),
         )
-        events = [{"id": r["IDEvento"], "date": r["FechaEvento"].isoformat(), "type": r["Tipo"], "theme": r["Tema"] or "", "guests": r["CantInvitados"], "status": r["Estado"]} for r in cur.fetchall()]
+        events = [{
+            "id": r["IDEvento"],
+            "date": r["FechaEvento"].isoformat(),
+            "type": r["Tipo"],
+            "theme": r["Tema"] or "",
+            "guests": r["CantInvitados"],
+            "status": r["Estado"],
+            "client": r["ClienteNombre"] or "Cliente",
+            "location": r["SalonNombre"] or r["Direccion"] or "A confirmar",
+            "usesArkenasSalon": bool(r["IDSalon"]),
+        } for r in cur.fetchall()]
     return {"blocked": blocked, "events": events}
 
 

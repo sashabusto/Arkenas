@@ -274,8 +274,10 @@ const providerServiceDetail = (provider, guestCount, current = {}) => {
   const guests = Math.max(1, Number(guestCount) || 1);
   if (category.includes("catering")) return { mainLabel: "Mozos", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 20)), extraLabel: "Comidas especiales", extraQty: current.extraQty ?? 0 };
   if (category.includes("entreten") || category.includes("anim")) return { mainLabel: "Animadores", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 40)), extraLabel: "Personajes / shows", extraQty: current.extraQty ?? 0 };
-  if (category.includes("sonido") || category.includes("dj")) return { mainLabel: "Técnicos / DJ", mainQty: current.mainQty ?? 1, extraLabel: "Equipos extra", extraQty: current.extraQty ?? 0 };
-  if (category.includes("decor") || category.includes("flor")) return { mainLabel: "Equipo de montaje", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 60)), extraLabel: "Ítems especiales", extraQty: current.extraQty ?? 0 };
+  if (category.includes("sonido") || category.includes("dj") || category.includes("ilumin")) return { mainLabel: "Técnicos / DJ", mainQty: current.mainQty ?? 1, extraLabel: "Equipos extra", extraQty: current.extraQty ?? 0 };
+  if (category.includes("dulce") || category.includes("torta") || category.includes("candy")) return { mainLabel: "Porciones", mainQty: current.mainQty ?? guests, extraLabel: "Diseños / productos especiales", extraQty: current.extraQty ?? 0 };
+  if (category.includes("flor")) return { mainLabel: "Centros / arreglos", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 10)), extraLabel: "Arreglos especiales", extraQty: current.extraQty ?? 0 };
+  if (category.includes("decor")) return { mainLabel: "Equipo de montaje", mainQty: current.mainQty ?? Math.max(1, Math.ceil(guests / 60)), extraLabel: "Ítems especiales", extraQty: current.extraQty ?? 0 };
   return { mainLabel: "Personal / unidades", mainQty: current.mainQty ?? 1, extraLabel: "Extras", extraQty: current.extraQty ?? 0 };
 };
 
@@ -1318,6 +1320,8 @@ function RequestForm({ data, seed, goto }) {
   const [sent, setSent] = useState(null);
   const [providerAvailability, setProviderAvailability] = useState({});
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [serviceCategoryFilter, setServiceCategoryFilter] = useState("Todos");
+  const [serviceSearch, setServiceSearch] = useState("");
   const fileRef = useRef(null);
   const fotosRef = useRef([]);
   fotosRef.current = fotos;
@@ -1343,8 +1347,24 @@ function RequestForm({ data, seed, goto }) {
 
   useEffect(() => () => fotosRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
 
+  const contractableProviders = useMemo(() => data.providers.filter((p) => p.cuit), [data.providers]);
+  const serviceCategories = useMemo(() => ["Todos", ...Array.from(new Set(contractableProviders.map((p) => p.category).filter(Boolean))).sort()], [contractableProviders]);
+  const visibleServiceProviders = useMemo(() => {
+    const query = serviceSearch.trim().toLowerCase();
+    return contractableProviders.filter((p) => {
+      const byCategory = serviceCategoryFilter === "Todos" || p.category === serviceCategoryFilter;
+      const bySearch = !query || `${p.name} ${p.category} ${p.desc || ""}`.toLowerCase().includes(query);
+      return byCategory && bySearch;
+    });
+  }, [contractableProviders, serviceCategoryFilter, serviceSearch]);
   const unavailable = useMemo(() => new Set(data.booked), [data.booked]);
   const providerWarningDates = useMemo(() => { const all = Object.values(providerAvailability.__dates || {}).flat(); return new Set(all); }, [providerAvailability]);
+  const selectedProviderConflicts = useMemo(() => Object.keys(servicios).map((id) => {
+    const provider = data.providers.find((p) => p.id === id);
+    if (!provider?.cuit) return null;
+    const status = providerAvailability[String(provider.cuit)];
+    return status && status.available === false ? { provider, status } : null;
+  }).filter(Boolean), [servicios, providerAvailability, data.providers]);
   const tomorrow = toISO(addDays(1));
   const beforeEvent = fecha ? toISO(new Date(fromISO(fecha).getTime() - 86400000)) : null;
 
@@ -1413,6 +1433,20 @@ function RequestForm({ data, seed, goto }) {
   };
   const setServicioDetalle = (id, key, value) => setServicios((s) => ({ ...s, [id]: { ...s[id], detail: { ...(s[id]?.detail || {}), [key]: value } } }));
   const setCampo = (id, k, v) => setServicios((s) => ({ ...s, [id]: { ...s[id], [k]: v } }));
+  const replaceProvider = (oldId, alternativeCuit) => {
+    const alternative = data.providers.find((p) => Number(p.cuit) === Number(alternativeCuit));
+    if (!alternative) return;
+    setServicios((current) => {
+      const previous = current[oldId] || { obs: "", detail: {} };
+      const next = { ...current };
+      delete next[oldId];
+      next[alternative.id] = { obs: previous.obs || "", detail: {} };
+      return next;
+    });
+    setServiceSearch("");
+    setServiceCategoryFilter("Todos");
+    setErr((current) => ({ ...current, fecha: undefined, servicios: undefined }));
+  };
 
   const pickFecha = (iso) => {
     setFecha(iso);
@@ -1426,6 +1460,7 @@ function RequestForm({ data, seed, goto }) {
     if (!fecha) e.fecha = "Elegí la fecha del evento.";
     if (cantidadPersonas === "" || !Number.isInteger(Number(cantidadPersonas)) || Number(cantidadPersonas) < 1) e.cantidadPersonas = "Ingresá una cantidad de invitados mayor a cero.";
     if (Object.keys(servicios).length === 0) e.servicios = "Elegí al menos un proveedor o servicio.";
+    if (fecha && selectedProviderConflicts.length > 0) e.fecha = `Hay proveedores ocupados ese día: ${selectedProviderConflicts.map((x) => x.provider.name).join(", ")}. Reemplazalos por una alternativa o elegí otra fecha.`;
     if (usaSalon && !salonId) e.salonId = "Elegí un salón disponible de Arkenas.";
     if (!usaSalon && !direccionEvento.trim()) e.direccionEvento = "Ingresá la dirección del evento.";
     if (!usaSalon && fecha && beforeEvent < tomorrow) e.fechaVisitaSalon = "La fecha del evento debe dejar al menos un día futuro disponible para la reunión previa.";
@@ -1574,9 +1609,18 @@ function RequestForm({ data, seed, goto }) {
 
       <section className="fblock" id="campo-servicios">
         <h2>Servicios <span className="req">Obligatorio</span></h2>
-        <p className="hint">Elegí uno o más de nuestros proveedores e indicá tus observaciones.</p>
+        <p className="hint">Elegí uno o más de nuestros proveedores e indicá tus observaciones. Podés filtrarlos por rubro, por ejemplo Catering, Decoración o Entretenimiento.</p>
+        <div className="service-filter-box">
+          <div className="service-filters">
+            <input className="input" value={serviceSearch} onChange={(e) => setServiceSearch(e.target.value)} placeholder="Buscar proveedor…" aria-label="Buscar proveedor para el evento" />
+            <select className="input" value={serviceCategoryFilter} onChange={(e) => setServiceCategoryFilter(e.target.value)} aria-label="Filtrar proveedores del evento por categoría">
+              {serviceCategories.map((category) => <option key={category} value={category}>{category === "Todos" ? "Todos los servicios" : category}</option>)}
+            </select>
+          </div>
+          <span className="muted small">Mostrando {visibleServiceProviders.length} de {contractableProviders.length} proveedores · {Object.keys(servicios).length} seleccionados.</span>
+        </div>
         <div className="svc-list">
-          {data.providers.filter((p) => p.cuit).map((p) => {
+          {visibleServiceProviders.map((p) => {
             const on = !!servicios[p.id];
             return (
               <div key={p.id} className={`svc${on ? " on" : ""}`}>
@@ -1594,12 +1638,19 @@ function RequestForm({ data, seed, goto }) {
                     <div className="field"><label>{d.mainLabel}</label><input className="input" type="number" min="0" value={d.mainQty} onChange={(e) => setServicioDetalle(p.id, "mainQty", Number(e.target.value))} /></div>
                     <div className="field"><label>{d.extraLabel}</label><input className="input" type="number" min="0" value={d.extraQty} onChange={(e) => setServicioDetalle(p.id, "extraQty", Number(e.target.value))} /></div>
                     <div className="field svc-notes"><label htmlFor={`o-${p.id}`}>Observaciones</label><textarea id={`o-${p.id}`} className="input textarea" rows={3} placeholder={p.obsHint} value={servicios[p.id].obs} onChange={(e) => setCampo(p.id, "obs", e.target.value)} /></div>
-                    {fecha && status && !status.available && <div className="availability-warning"><b>{p.name} no está disponible el {fmtDate(fecha)}.</b>{status.alternatives?.length ? <span> Te sugerimos: {status.alternatives.map((x) => x.name).join(", ")}.</span> : <span> No encontramos una alternativa de la misma categoría para ese día.</span>}</div>}
+                    {fecha && status && !status.available && <div className="availability-warning">
+                      <b>{p.name} no está disponible el {fmtDate(fecha)}.</b>
+                      {status.alternatives?.length ? <>
+                        <span> Podés reemplazarlo por otro proveedor de {p.category} disponible ese día:</span>
+                        <div className="alternative-actions">{status.alternatives.map((x) => <button type="button" className="btn btn-outline btn-sm" key={x.cuit} onClick={() => replaceProvider(p.id, x.cuit)}>Usar {x.name}</button>)}</div>
+                      </> : <span> No encontramos una alternativa de la misma categoría para ese día.</span>}
+                    </div>}
                   </div>;
                 })()}
               </div>
             );
           })}
+          {visibleServiceProviders.length === 0 && <div className="notice"><b>No encontramos proveedores con ese filtro.</b><span className="muted small block">Probá otra categoría o borrá la búsqueda.</span></div>}
         </div>
         {err.servicios && <p className="msg-err" role="alert">{err.servicios}</p>}
         <div style={{ marginTop: "1.2rem" }}>
@@ -1609,14 +1660,21 @@ function RequestForm({ data, seed, goto }) {
 
       <section className="fblock" id="campo-fecha">
         <h2>Fecha del evento <span className="req">Obligatorio</span></h2>
-        <p className="hint">Los días en gris ya están reservados.</p>
+        <p className="hint">Los días naranjas indican que al menos uno de los proveedores seleccionados está ocupado. Podés tocar el día para ver quién es y cambiarlo por una alternativa.</p>
         <Calendar value={fecha} onChange={pickFecha} unavailable={unavailable} warnings={providerWarningDates} minISO={tomorrow} />
         {fecha && <p className="picked">Elegiste el {fmtDate(fecha)}.</p>}
         {availabilityBusy && <p className="hint">Verificando disponibilidad de los proveedores seleccionados…</p>}
+        {fecha && selectedProviderConflicts.length > 0 && <div className="availability-summary" role="alert">
+          <strong>Hay proveedores que no pueden trabajar ese día.</strong>
+          {selectedProviderConflicts.map(({ provider, status }) => <div className="availability-row" key={provider.id}>
+            <div><b>{provider.name}</b><span className="muted small block">{provider.category}</span></div>
+            <div className="alternative-actions">{status.alternatives?.length ? status.alternatives.map((x) => <button type="button" className="btn btn-outline btn-sm" key={x.cuit} onClick={() => replaceProvider(provider.id, x.cuit)}>Cambiar por {x.name}</button>) : <span className="small">Sin alternativa disponible de la misma categoría.</span>}</div>
+          </div>)}
+        </div>}
         {err.fecha && <p className="msg-err" role="alert">{err.fecha}</p>}
 
         <div style={{ marginTop: "1.6rem" }}>
-          <Switch checked={usaSalon} onChange={(v) => { setUsaSalon(v); setSalonId(""); if (!v) setVisita(""); }} label="Quiero usar el salón de Arkenas" desc="Podés elegir un día anterior para visitarlo y conocerlo." />
+          <Switch checked={usaSalon} onChange={(v) => { setUsaSalon(v); setSalonId(""); if (!v) setVisita(""); }} label="Quiero usar uno de los salones de Arkenas" desc="Al activarlo te mostramos qué salones tienen capacidad y están libres para la fecha elegida." />
         </div>
         {usaSalon && fecha && (
           <div className="field">
@@ -1680,8 +1738,19 @@ function RequestForm({ data, seed, goto }) {
           </div>
         )}
         {Object.keys(servicios).length > 0 && <div className="payment-breakdown">
-          <strong>¿Qué estás contratando con cada proveedor?</strong>
-          {Object.entries(servicios).map(([id, v]) => { const p = data.providers.find((x) => x.id === id); if (!p) return null; const d = providerServiceDetail(p, cantidadPersonas, v.detail || {}); return <div className="pay-provider" key={id}><b>{p.name}</b><span>{d.mainQty} {d.mainLabel.toLowerCase()} · {d.extraQty} {d.extraLabel.toLowerCase()}{v.obs?.trim() ? ` · ${v.obs.trim()}` : ""}</span></div>; })}
+          <div className="payment-breakdown-head">
+            <div><strong>Detalle incluido en tu contratación</strong><span className="muted small block">La seña confirma el evento completo; acá queda registrado qué aporta cada proveedor.</span></div>
+            <span className="payment-badge">{Object.keys(servicios).length} proveedor{Object.keys(servicios).length === 1 ? "" : "es"}</span>
+          </div>
+          {Object.entries(servicios).map(([id, v]) => {
+            const p = data.providers.find((x) => x.id === id);
+            if (!p) return null;
+            const d = providerServiceDetail(p, cantidadPersonas, v.detail || {});
+            return <div className="pay-provider" key={id}>
+              <div><b>{p.name}</b><span className="muted small block">{p.category}</span></div>
+              <div className="pay-provider-detail"><span><b>{d.mainQty}</b> {d.mainLabel.toLowerCase()}</span><span><b>{d.extraQty}</b> {d.extraLabel.toLowerCase()}</span>{v.obs?.trim() && <span className="small">Observación: {v.obs.trim()}</span>}</div>
+            </div>;
+          })}
         </div>}
         <div className="field">
           <label htmlFor="monto-sena">Importe de la seña</label>
@@ -1781,7 +1850,15 @@ function MyEventsPage({ data }) {
       if (Object.keys(editForm.servicios || {}).length === 0) throw { message: "Elegí al menos un proveedor o servicio." };
       if (!editForm.usaSalonArkenas && (!editForm.direccionEvento.trim() || !editForm.fechaVisitaSalon)) throw { message: "Completá la dirección y la fecha de la reunión previa." };
       if (editForm.usaSalonArkenas && !editForm.salonId) throw { message: "Elegí un salón disponible." };
-      await api.updateEvent(editing.id, editForm);
+      const editPayload = {
+        ...editForm,
+        servicios: Object.entries(editForm.servicios || {}).map(([proveedorId, value]) => ({
+          proveedorId,
+          observaciones: value.obs || "",
+          detalle: providerServiceDetail(data.providers.find((p) => p.id === proveedorId), editing.guests, value.detail || {}),
+        })),
+      };
+      await api.updateEvent(editing.id, editPayload);
       setEditing(null); setEditForm(null);
       setNotice("El evento fue actualizado correctamente.");
       await load();
@@ -1877,7 +1954,18 @@ function MyEventsPage({ data }) {
             ) : (
               <><div className="field"><label>Dirección</label><input className="input" value={editForm.direccionEvento} onChange={(e) => setEditForm((f) => ({ ...f, direccionEvento: e.target.value }))} /></div><div className="field"><label>Fecha previa de reunión</label><input className="input" type="date" value={editForm.fechaVisitaSalon} onChange={(e) => setEditForm((f) => ({ ...f, fechaVisitaSalon: e.target.value }))} /></div></>
             )}
-            <div className="field"><label>Servicios y proveedores</label><div className="svc-list">{data.providers.filter((p) => p.cuit).map((p) => { const selected = !!editForm.servicios[p.id]; return <div key={p.id} className={`svc${selected ? " on" : ""}`}><button className="svc-head" onClick={() => toggleProvider(p.id)}><span className="check" aria-hidden="true">{selected ? "✓" : ""}</span><span><strong>{p.name}</strong><span className="muted small block">{p.category}</span></span></button>{selected && <div className="svc-body"><div className="field"><label>Observaciones</label><textarea className="input textarea" rows={2} value={editForm.servicios[p.id].obs} onChange={(e) => setEditForm((f) => ({ ...f, servicios: { ...f.servicios, [p.id]: { obs: e.target.value } } }))} /></div></div>}</div>; })}</div></div>
+            <div className="field"><label>Servicios y proveedores</label><div className="svc-list">{data.providers.filter((p) => p.cuit).map((p) => {
+              const selected = !!editForm.servicios[p.id];
+              const detail = selected ? providerServiceDetail(p, editing?.guests, editForm.servicios[p.id].detail || {}) : null;
+              return <div key={p.id} className={`svc${selected ? " on" : ""}`}>
+                <button className="svc-head" onClick={() => toggleProvider(p.id)}><span className="check" aria-hidden="true">{selected ? "✓" : ""}</span><span><strong>{p.name}</strong><span className="muted small block">{p.category}</span></span></button>
+                {selected && <div className="svc-body svc-detail-grid">
+                  <div className="field"><label>{detail.mainLabel}</label><input className="input" type="number" min="0" value={detail.mainQty} onChange={(e) => setEditForm((f) => ({ ...f, servicios: { ...f.servicios, [p.id]: { ...f.servicios[p.id], detail: { ...(f.servicios[p.id]?.detail || {}), mainQty: Number(e.target.value) } } } }))} /></div>
+                  <div className="field"><label>{detail.extraLabel}</label><input className="input" type="number" min="0" value={detail.extraQty} onChange={(e) => setEditForm((f) => ({ ...f, servicios: { ...f.servicios, [p.id]: { ...f.servicios[p.id], detail: { ...(f.servicios[p.id]?.detail || {}), extraQty: Number(e.target.value) } } } }))} /></div>
+                  <div className="field svc-notes"><label>Observaciones</label><textarea className="input textarea" rows={2} value={editForm.servicios[p.id].obs} onChange={(e) => setEditForm((f) => ({ ...f, servicios: { ...f.servicios, [p.id]: { ...f.servicios[p.id], obs: e.target.value } } }))} /></div>
+                </div>}
+              </div>;
+            })}</div></div>
             <div className="row"><button className="btn btn-primary" onClick={saveEdit}>Guardar cambios</button><button className="btn btn-outline" onClick={() => { setEditing(null); setEditForm(null); }}>Cancelar</button></div>
           </div>
         </Modal>
@@ -1885,7 +1973,18 @@ function MyEventsPage({ data }) {
 
       {paying && (
         <Modal onClose={() => setPaying(null)} label="Registrar seña">
-          <div className="modal-body"><h2>Registrar seña del evento #{paying.id}</h2><p className="hint">La seña mínima es el 20% del presupuesto estimado.</p>{paying.estimatedTotal > 0 && <div className="notice">Presupuesto estimado: <b>{money(paying.estimatedTotal)}</b> · mínimo: <b>{money(paying.minimumDeposit)}</b>.</div>}<div className="field"><label>Importe</label><input className="input" type="number" min={paying.minimumDeposit || 0.01} step="0.01" value={payForm.monto} onChange={(e) => setPayForm((f) => ({ ...f, monto: e.target.value }))} placeholder={paying.minimumDeposit ? String(Math.ceil(paying.minimumDeposit)) : "Ej: 150000"} /></div><div className="field"><label>Medio de pago</label><select className="input" value={payForm.metodo} onChange={(e) => setPayForm((f) => ({ ...f, metodo: e.target.value }))}><option value="EFECTIVO">Efectivo</option><option value="TARJETA">Tarjeta</option></select></div><div className="row"><button className="btn btn-primary" onClick={pay}>Registrar seña</button><button className="btn btn-outline" onClick={() => setPaying(null)}>Cancelar</button></div></div>
+          <div className="modal-body">
+            <h2>Registrar seña del evento #{paying.id}</h2>
+            <p className="hint">La seña mínima es el 20% del presupuesto estimado. Antes de pagar, revisá qué está aportando cada proveedor.</p>
+            {paying.estimatedTotal > 0 && <div className="notice">Presupuesto estimado: <b>{money(paying.estimatedTotal)}</b> · mínimo: <b>{money(paying.minimumDeposit)}</b>.</div>}
+            {paying.providers?.length > 0 && <div className="payment-breakdown compact">
+              <strong>Detalle por proveedor</strong>
+              {paying.providers.map((p) => { const d = p.detail || {}; return <div className="pay-provider" key={p.cuit}><div><b>{p.name}</b><span className="muted small block">{p.category}</span></div><div className="pay-provider-detail">{d.mainLabel && <span><b>{d.mainQty || 0}</b> {String(d.mainLabel).toLowerCase()}</span>}{d.extraLabel && <span><b>{d.extraQty || 0}</b> {String(d.extraLabel).toLowerCase()}</span>}{p.observaciones && <span className="small">{p.observaciones}</span>}</div></div>; })}
+            </div>}
+            <div className="field"><label>Importe</label><input className="input" type="number" min={paying.minimumDeposit || 0.01} step="0.01" value={payForm.monto} onChange={(e) => setPayForm((f) => ({ ...f, monto: e.target.value }))} placeholder={paying.minimumDeposit ? String(Math.ceil(paying.minimumDeposit)) : "Ej: 150000"} /></div>
+            <div className="field"><label>Medio de pago</label><select className="input" value={payForm.metodo} onChange={(e) => setPayForm((f) => ({ ...f, metodo: e.target.value }))}><option value="EFECTIVO">Efectivo</option><option value="TARJETA">Tarjeta</option></select></div>
+            <div className="row"><button className="btn btn-primary" onClick={pay}>Registrar seña</button><button className="btn btn-outline" onClick={() => setPaying(null)}>Cancelar</button></div>
+          </div>
         </Modal>
       )}
 
@@ -2302,13 +2401,32 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
       </section>
 
       <section className="fblock">
-        <h2>Calendario de disponibilidad</h2>
-        <p className="hint">Marcá los días en los que no podés trabajar. Los eventos ya contratados aparecen en violeta y no se pueden liberar desde acá.</p>
+        <div className="provider-calendar-title">
+          <div><h2>Calendario de disponibilidad</h2><p className="hint">Tocá un día libre para marcarlo como no disponible. Tocarlo otra vez lo libera. Los eventos ya contratados aparecen en violeta y no se pueden modificar desde el calendario.</p></div>
+          <div className="calendar-stats"><span><b>{(calendarData.blocked || []).length}</b> días bloqueados</span><span><b>{(calendarData.events || []).length}</b> eventos próximos</span></div>
+        </div>
         <ProviderAvailabilityCalendar blocked={blockedSet} events={eventSet} onToggle={toggleUnavailableDate} disabled={calendarBusy} value={calendarValue} onSelect={setCalendarValue} />
         {calendarValue && <div className="calendar-detail">
-          {(calendarData.events || []).filter((e) => e.date === calendarValue).map((e) => <div key={e.id}><b>Evento #{e.id}</b> · {e.type}{e.theme ? ` · ${e.theme}` : ""}{e.guests ? ` · ${e.guests} invitados` : ""} · {e.status}</div>)}
-          {(calendarData.blocked || []).some((x) => x.date === calendarValue) && <div><b>No disponible:</b> marcado por vos.</div>}
+          <strong>{fmtDate(calendarValue)}</strong>
+          {(calendarData.events || []).filter((e) => e.date === calendarValue).map((e) => <div className="provider-event-detail" key={e.id}>
+            <b>Evento #{e.id} · {e.type}</b>
+            <span>{e.client ? `Cliente: ${e.client}` : ""}{e.theme ? ` · Temática: ${e.theme}` : ""}{e.guests ? ` · ${e.guests} invitados` : ""}</span>
+            <span>Locación: {e.location || "A confirmar"} · Estado: {e.status}</span>
+          </div>)}
+          {(calendarData.blocked || []).some((x) => x.date === calendarValue) && <div><b>No disponible:</b> este día fue bloqueado por vos.</div>}
+          {!(calendarData.events || []).some((e) => e.date === calendarValue) && !(calendarData.blocked || []).some((x) => x.date === calendarValue) && <div><b>Disponible:</b> podés recibir una contratación este día.</div>}
         </div>}
+
+        <div className="provider-upcoming">
+          <h3>Próximos eventos asignados</h3>
+          {(calendarData.events || []).length ? <div className="provider-event-grid">{(calendarData.events || []).map((e) => <article className="provider-event-card" key={e.id}>
+            <div><span className="pill">#{e.id}</span><b>{fmtDate(e.date)}</b></div>
+            <strong>{e.type}{e.theme ? ` · ${e.theme}` : ""}</strong>
+            <span>{e.client || "Cliente"} · {e.guests || "?"} invitados</span>
+            <span>{e.location || "Locación a confirmar"}</span>
+            <span className="muted small">Estado: {e.status}</span>
+          </article>)}</div> : <p className="muted">Todavía no tenés eventos próximos asignados.</p>}
+        </div>
       </section>
 
       <section className="fblock">
@@ -2822,17 +2940,31 @@ const CSS = `
 
 
 .ark .provider-filters{display:grid;grid-template-columns:2fr 1fr;gap:.8rem;margin:1.2rem 0 1.5rem}
+.ark .service-filter-box{background:var(--lila);border:1px solid var(--linea);border-radius:14px;padding:.9rem 1rem;margin:.9rem 0 1rem}
+.ark .service-filters{display:grid;grid-template-columns:2fr 1fr;gap:.7rem;margin-bottom:.45rem}
 .ark .svc-detail-grid{grid-template-columns:1fr 1fr}
 .ark .svc-notes{grid-column:1/-1}
-.ark .availability-warning{grid-column:1/-1;background:#FFF3E8;border:1px solid #F2B56B;border-radius:12px;padding:.8rem 1rem;color:#6D3B00}
-.ark .payment-breakdown{background:#fff;border:1px solid var(--linea);border-radius:14px;padding:1rem;margin:1rem 0}
-.ark .pay-provider{display:flex;justify-content:space-between;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--linea)}
+.ark .availability-warning{grid-column:1/-1;background:#FFF3E8;border:1px solid #F2B56B;border-radius:12px;padding:.8rem 1rem;color:#6D3B00;display:grid;gap:.55rem}
+.ark .alternative-actions{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
+.ark .availability-summary{margin-top:1rem;background:#FFF3E8;border:1px solid #F2B56B;border-radius:14px;padding:1rem;color:#6D3B00;display:grid;gap:.75rem}
+.ark .availability-row{display:flex;justify-content:space-between;gap:1rem;align-items:center;padding-top:.65rem;border-top:1px solid rgba(109,59,0,.18)}
+.ark .payment-breakdown{background:#fff;border:1px solid var(--linea);border-radius:16px;padding:1rem 1.1rem;margin:1rem 0}
+.ark .payment-breakdown-head{display:flex;justify-content:space-between;gap:1rem;align-items:flex-start;margin-bottom:.35rem}
+.ark .payment-badge{background:var(--lila);color:var(--ciruela);font-weight:700;font-size:.8rem;border-radius:999px;padding:.3rem .65rem;white-space:nowrap}
+.ark .pay-provider{display:flex;justify-content:space-between;gap:1rem;padding:.8rem 0;border-bottom:1px solid var(--linea)}
 .ark .pay-provider:last-child{border-bottom:0}
-.ark .pay-provider span{color:var(--suave);text-align:right}
+.ark .pay-provider-detail{display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end;align-items:center;color:var(--suave);text-align:right}
+.ark .pay-provider-detail>span{background:var(--lila);border-radius:999px;padding:.25rem .55rem}
 .ark .cal-day.provider-blocked,.ark .sw.provider-blocked{background:#F0B35A;color:#4E2B00;text-decoration:none}
 .ark .cal-day.event-day,.ark .sw.event-day{background:#7950B8;color:#fff;text-decoration:none}
-.ark .calendar-detail{margin-top:.8rem;background:var(--lila);border-radius:12px;padding:.8rem 1rem}
-@media(max-width:700px){.ark .provider-filters,.ark .svc-detail-grid{grid-template-columns:1fr}.ark .pay-provider{display:block}.ark .pay-provider span{display:block;text-align:left;margin-top:.2rem}}
+.ark .calendar-detail{margin-top:.8rem;background:var(--lila);border-radius:12px;padding:.8rem 1rem;display:grid;gap:.55rem}
+.ark .provider-event-detail{display:grid;gap:.18rem;padding-top:.5rem;border-top:1px solid var(--linea)}
+.ark .provider-calendar-title{display:flex;justify-content:space-between;gap:1rem;align-items:flex-start;flex-wrap:wrap}
+.ark .calendar-stats{display:flex;gap:.5rem;flex-wrap:wrap}.ark .calendar-stats span{background:var(--lila);border-radius:999px;padding:.35rem .7rem;font-size:.82rem;color:var(--ciruela)}
+.ark .provider-upcoming{margin-top:1.4rem}.ark .provider-upcoming h3{margin-bottom:.7rem}
+.ark .provider-event-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}
+.ark .provider-event-card{border:1px solid var(--linea);border-radius:14px;background:#fff;padding:.85rem;display:grid;gap:.38rem}.ark .provider-event-card>div{display:flex;justify-content:space-between;gap:.7rem;align-items:center}
+@media(max-width:700px){.ark .provider-filters,.ark .service-filters,.ark .svc-detail-grid{grid-template-columns:1fr}.ark .pay-provider,.ark .availability-row{display:block}.ark .pay-provider-detail{justify-content:flex-start;text-align:left;margin-top:.45rem}.ark .alternative-actions{margin-top:.45rem}}
 
 /* Proveedores */
 .ark .prov{padding:2.4rem 0;border-top:1px solid var(--linea)}
