@@ -1663,8 +1663,15 @@ function RequestForm({ data, seed, goto }) {
 
         if (!provider) return null;
 
-        const detail = servicios[id]?.detail || {};
+        // Primero obtenemos las cantidades REALES que ya usa el formulario:
+        // mozos, técnicos, porciones, animadores, etc.
+        const detail = providerServiceDetail(
+          provider,
+          cantidadPersonas,
+          servicios[id]?.detail || {}
+        );
 
+        // Después calculamos el precio usando esas cantidades
         const pricing = calculateProviderPrice(provider, detail);
 
         return {
@@ -1674,7 +1681,7 @@ function RequestForm({ data, seed, goto }) {
         };
       })
       .filter(Boolean);
-  }, [servicios, data.providers]);
+  }, [servicios, data.providers, cantidadPersonas]);
 
   const providersTotal = useMemo(() => {
     return providerPaymentDetails.reduce(
