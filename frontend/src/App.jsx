@@ -1320,6 +1320,7 @@ function RequestForm({ data, seed, goto }) {
   const [sent, setSent] = useState(null);
   const [providerAvailability, setProviderAvailability] = useState({});
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState("");
   const [serviceCategoryFilter, setServiceCategoryFilter] = useState("Todos");
   const [serviceSearch, setServiceSearch] = useState("");
   const fileRef = useRef(null);
@@ -1358,13 +1359,74 @@ function RequestForm({ data, seed, goto }) {
     });
   }, [contractableProviders, serviceCategoryFilter, serviceSearch]);
   const unavailable = useMemo(() => new Set(data.booked), [data.booked]);
-  const providerWarningDates = useMemo(() => { const all = Object.values(providerAvailability.__dates || {}).flat(); return new Set(all); }, [providerAvailability]);
-  const selectedProviderConflicts = useMemo(() => Object.keys(servicios).map((id) => {
-    const provider = data.providers.find((p) => p.id === id);
-    if (!provider?.cuit) return null;
-    const status = providerAvailability[String(provider.cuit)];
-    return status && status.available === false ? { provider, status } : null;
-  }).filter(Boolean), [servicios, providerAvailability, data.providers]);
+  const providerDates = providerAvailability.__dates || {};
+
+  const providerWarningDates = useMemo(() => {
+    const dates = new Set();
+
+    Object.keys(servicios).forEach((id) => {
+      const provider = data.providers.find((p) => p.id === id);
+      if (!provider?.cuit) return;
+
+      const busyDates =
+        providerAvailability.__dates?.[String(provider.cuit)] || [];
+
+      busyDates.forEach((date) => dates.add(date));
+    });
+
+    return dates;
+  }, [servicios, providerAvailability, data.providers]);
+
+  const selectedProviderConflicts = useMemo(() => {
+    if (!fecha) return [];
+
+    return Object.keys(servicios)
+      .map((id) => {
+        const provider = data.providers.find((p) => p.id === id);
+
+        if (!provider?.cuit) return null;
+
+        const busyDates =
+          providerAvailability.__dates?.[String(provider.cuit)] || [];
+
+        if (!busyDates.includes(fecha)) return null;
+
+        const alternatives = contractableProviders
+          .filter(
+            (candidate) =>
+              candidate.id !== provider.id &&
+              candidate.category === provider.category &&
+              !servicios[candidate.id]
+          )
+          .filter((candidate) => {
+            const candidateBusyDates =
+              providerAvailability.__dates?.[String(candidate.cuit)] || [];
+
+            return !candidateBusyDates.includes(fecha);
+          })
+          .slice(0, 3)
+          .map((candidate) => ({
+            cuit: candidate.cuit,
+            name: candidate.name,
+            category: candidate.category,
+          }));
+
+        return {
+          provider,
+          status: {
+            available: false,
+            alternatives,
+          },
+        };
+      })
+      .filter(Boolean);
+  }, [
+    fecha,
+    servicios,
+    providerAvailability,
+    data.providers,
+    contractableProviders,
+  ]);
   const tomorrow = toISO(addDays(1));
   const beforeEvent = fecha ? toISO(new Date(fromISO(fecha).getTime() - 86400000)) : null;
 
@@ -1395,15 +1457,45 @@ function RequestForm({ data, seed, goto }) {
 
   useEffect(() => {
     let alive = true;
-    const selectedIds = Object.keys(servicios);
-    if (!selectedIds.length) { setProviderAvailability({}); return undefined; }
+
+    const allProviderIds = contractableProviders.map((p) => p.id);
+
+    if (!allProviderIds.length) {
+      setProviderAvailability({ __dates: {} });
+      setAvailabilityBusy(false);
+      return undefined;
+    }
+
     setAvailabilityBusy(true);
-    api.getProviderAvailability(fecha || null, selectedIds)
-      .then((r) => { if (alive) setProviderAvailability({ ...(r.providers || {}), __dates: r.unavailableDates || {} }); })
-      .catch(() => { if (alive) setProviderAvailability({}); })
-      .finally(() => { if (alive) setAvailabilityBusy(false); });
-    return () => { alive = false; };
-  }, [fecha, Object.keys(servicios).sort().join("|")]);
+    setAvailabilityError("");
+
+    api.getProviderAvailability(null, allProviderIds)
+      .then((response) => {
+        if (!alive) return;
+
+        setProviderAvailability({
+          __dates: response.unavailableDates || {},
+        });
+      })
+      .catch((error) => {
+        if (!alive) return;
+
+        console.error("Error cargando disponibilidad:", error);
+
+        setProviderAvailability({ __dates: {} });
+        setAvailabilityError(
+          error?.message ||
+            "No pudimos cargar la disponibilidad de los proveedores."
+        );
+      })
+      .finally(() => {
+        if (alive) setAvailabilityBusy(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [contractableProviders.map((p) => p.id).sort().join("|")]);
 
   const addFiles = (list) => {
     const msgs = [];
@@ -1633,7 +1725,9 @@ function RequestForm({ data, seed, goto }) {
                 </button>
                 {on && (() => {
                   const d = providerServiceDetail(p, cantidadPersonas, servicios[p.id].detail || {});
-                  const status = providerAvailability[String(p.cuit)];
+                  const status = selectedProviderConflicts.find(
+                    (item) => item.provider.id === p.id
+                  )?.status;
                   return <div className="svc-body svc-detail-grid">
                     <div className="field"><label>{d.mainLabel}</label><input className="input" type="number" min="0" value={d.mainQty} onChange={(e) => setServicioDetalle(p.id, "mainQty", Number(e.target.value))} /></div>
                     <div className="field"><label>{d.extraLabel}</label><input className="input" type="number" min="0" value={d.extraQty} onChange={(e) => setServicioDetalle(p.id, "extraQty", Number(e.target.value))} /></div>
@@ -1663,7 +1757,17 @@ function RequestForm({ data, seed, goto }) {
         <p className="hint">Los días naranjas indican que al menos uno de los proveedores seleccionados está ocupado. Podés tocar el día para ver quién es y cambiarlo por una alternativa.</p>
         <Calendar value={fecha} onChange={pickFecha} unavailable={unavailable} warnings={providerWarningDates} minISO={tomorrow} />
         {fecha && <p className="picked">Elegiste el {fmtDate(fecha)}.</p>}
-        {availabilityBusy && <p className="hint">Verificando disponibilidad de los proveedores seleccionados…</p>}
+        {availabilityBusy && (
+          <p className="hint">
+            Cargando disponibilidad de los proveedores…
+          </p>
+        )}
+
+        {availabilityError && (
+          <p className="msg-err" role="alert">
+            {availabilityError}
+          </p>
+        )}
         {fecha && selectedProviderConflicts.length > 0 && <div className="availability-summary" role="alert">
           <strong>Hay proveedores que no pueden trabajar ese día.</strong>
           {selectedProviderConflicts.map(({ provider, status }) => <div className="availability-row" key={provider.id}>
