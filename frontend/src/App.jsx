@@ -281,201 +281,291 @@ const providerServiceDetail = (provider, guestCount, current = {}) => {
   return { mainLabel: "Personal / unidades", mainQty: current.mainQty ?? 1, extraLabel: "Extras", extraQty: current.extraQty ?? 0 };
 };
 
-const PROVIDER_PRICES = {
-  Catering: {
-    base: 120000,
-    mozo: 25000,
-    comidaEspecial: 12000,
-  },
-
-  Entretenimiento: {
-    base: 100000,
-    animador: 30000,
-    personaje: 40000,
-  },
-
-  Sonido: {
-    base: 90000,
-    tecnico: 30000,
-    equipo: 45000,
-  },
-
-  Decoración: {
-    base: 110000,
-    montaje: 28000,
-    extra: 20000,
-  },
-
-  "Tortas y Candy Bar": {
-    base: 80000,
-    porcion: 3500,
-    productoEspecial: 15000,
-  },
-};
-
 function calculateProviderPrice(provider, detail = {}) {
-  const prices = PROVIDER_PRICES[provider.category];
+  const category = String(provider.category || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
 
-  if (!prices) {
-    return {
-      base: Number(provider.price || 0),
-      extras: [],
-      total: Number(provider.price || 0),
-    };
-  }
-
-  let total = prices.base;
   const extras = [];
 
-  if (provider.category === "Catering") {
-    const mozos = Number(detail.mozos || 0);
-    const especiales = Number(detail.comidasEspeciales || 0);
+  // Si el proveedor ya tiene un precio cargado,
+  // lo usamos como base. Si no, usamos uno por categoría.
+  let base = Number(
+    provider.price ??
+    provider.precio ??
+    provider.precioBase ??
+    provider.precio_base ??
+    0
+  );
+
+  // =========================
+  // CATERING
+  // =========================
+  if (category.includes("catering")) {
+    if (!base) base = 120000;
+
+    const mozos = Number(
+      detail.mozos ??
+      detail.mainQty ??
+      0
+    );
+
+    const comidasEspeciales = Number(
+      detail.comidasEspeciales ??
+      detail.extraQty ??
+      0
+    );
 
     if (mozos > 0) {
-      const subtotal = mozos * prices.mozo;
+      const unitPrice = 25000;
+      const subtotal = mozos * unitPrice;
 
       extras.push({
         label: `${mozos} mozos`,
-        unitPrice: prices.mozo,
+        unitPrice,
         subtotal,
       });
-
-      total += subtotal;
     }
 
-    if (especiales > 0) {
-      const subtotal = especiales * prices.comidaEspecial;
+    if (comidasEspeciales > 0) {
+      const unitPrice = 12000;
+      const subtotal = comidasEspeciales * unitPrice;
 
       extras.push({
-        label: `${especiales} comidas especiales`,
-        unitPrice: prices.comidaEspecial,
+        label: `${comidasEspeciales} comidas especiales`,
+        unitPrice,
         subtotal,
       });
-
-      total += subtotal;
     }
   }
 
-  if (provider.category === "Entretenimiento") {
-    const animadores = Number(detail.animadores || 0);
-    const personajes = Number(detail.personajes || 0);
+  // =========================
+  // DJ / SONIDO / ILUMINACIÓN
+  // =========================
+  else if (
+    category.includes("dj") ||
+    category.includes("sonido") ||
+    category.includes("iluminacion")
+  ) {
+    if (!base) base = 90000;
 
-    if (animadores > 0) {
-      const subtotal = animadores * prices.animador;
+    const tecnicos = Number(
+      detail.tecnicos ??
+      detail.mainQty ??
+      0
+    );
 
-      extras.push({
-        label: `${animadores} animadores`,
-        unitPrice: prices.animador,
-        subtotal,
-      });
-
-      total += subtotal;
-    }
-
-    if (personajes > 0) {
-      const subtotal = personajes * prices.personaje;
-
-      extras.push({
-        label: `${personajes} personajes`,
-        unitPrice: prices.personaje,
-        subtotal,
-      });
-
-      total += subtotal;
-    }
-  }
-
-  if (provider.category === "Sonido") {
-    const tecnicos = Number(detail.tecnicos || 0);
-    const equipos = Number(detail.equipos || 0);
+    const equipos = Number(
+      detail.equipos ??
+      detail.extraQty ??
+      0
+    );
 
     if (tecnicos > 0) {
-      const subtotal = tecnicos * prices.tecnico;
+      const unitPrice = 30000;
+      const subtotal = tecnicos * unitPrice;
 
       extras.push({
-        label: `${tecnicos} técnicos`,
-        unitPrice: prices.tecnico,
+        label: `${tecnicos} técnicos / DJ`,
+        unitPrice,
         subtotal,
       });
-
-      total += subtotal;
     }
 
     if (equipos > 0) {
-      const subtotal = equipos * prices.equipo;
+      const unitPrice = 45000;
+      const subtotal = equipos * unitPrice;
 
       extras.push({
-        label: `${equipos} equipos`,
-        unitPrice: prices.equipo,
+        label: `${equipos} equipos extra`,
+        unitPrice,
         subtotal,
       });
-
-      total += subtotal;
     }
   }
 
-  if (provider.category === "Decoración") {
-    const montaje = Number(detail.montaje || detail.equipoMontaje || 0);
-    const extrasDecoracion = Number(detail.extras || 0);
+  // =========================
+  // TORTAS / CANDY BAR
+  // =========================
+  else if (
+    category.includes("torta") ||
+    category.includes("candy")
+  ) {
+    if (!base) base = 80000;
 
-    if (montaje > 0) {
-      const subtotal = montaje * prices.montaje;
+    const porciones = Number(
+      detail.porciones ??
+      detail.mainQty ??
+      0
+    );
 
-      extras.push({
-        label: `${montaje} personas de montaje`,
-        unitPrice: prices.montaje,
-        subtotal,
-      });
-
-      total += subtotal;
-    }
-
-    if (extrasDecoracion > 0) {
-      const subtotal = extrasDecoracion * prices.extra;
-
-      extras.push({
-        label: `${extrasDecoracion} extras de decoración`,
-        unitPrice: prices.extra,
-        subtotal,
-      });
-
-      total += subtotal;
-    }
-  }
-
-  if (provider.category === "Tortas y Candy Bar") {
-    const porciones = Number(detail.porciones || 0);
-    const especiales = Number(detail.productosEspeciales || 0);
+    const especiales = Number(
+      detail.productosEspeciales ??
+      detail.extraQty ??
+      0
+    );
 
     if (porciones > 0) {
-      const subtotal = porciones * prices.porcion;
+      const unitPrice = 3500;
+      const subtotal = porciones * unitPrice;
 
       extras.push({
         label: `${porciones} porciones`,
-        unitPrice: prices.porcion,
+        unitPrice,
         subtotal,
       });
-
-      total += subtotal;
     }
 
     if (especiales > 0) {
-      const subtotal = especiales * prices.productoEspecial;
+      const unitPrice = 15000;
+      const subtotal = especiales * unitPrice;
 
       extras.push({
-        label: `${especiales} productos especiales`,
-        unitPrice: prices.productoEspecial,
+        label: `${especiales} diseños / productos especiales`,
+        unitPrice,
         subtotal,
       });
-
-      total += subtotal;
     }
   }
 
+  // =========================
+  // ENTRETENIMIENTO
+  // =========================
+  else if (
+    category.includes("entretenimiento") ||
+    category.includes("animacion") ||
+    category.includes("animador")
+  ) {
+    if (!base) base = 100000;
+
+    const animadores = Number(
+      detail.animadores ??
+      detail.mainQty ??
+      0
+    );
+
+    const personajes = Number(
+      detail.personajes ??
+      detail.extraQty ??
+      0
+    );
+
+    if (animadores > 0) {
+      const unitPrice = 30000;
+      const subtotal = animadores * unitPrice;
+
+      extras.push({
+        label: `${animadores} animadores`,
+        unitPrice,
+        subtotal,
+      });
+    }
+
+    if (personajes > 0) {
+      const unitPrice = 40000;
+      const subtotal = personajes * unitPrice;
+
+      extras.push({
+        label: `${personajes} personajes`,
+        unitPrice,
+        subtotal,
+      });
+    }
+  }
+
+  // =========================
+  // DECORACIÓN
+  // =========================
+  else if (category.includes("decor")) {
+    if (!base) base = 110000;
+
+    const montaje = Number(
+      detail.montaje ??
+      detail.equipoMontaje ??
+      detail.mainQty ??
+      0
+    );
+
+    const adicionales = Number(
+      detail.extras ??
+      detail.extraQty ??
+      0
+    );
+
+    if (montaje > 0) {
+      const unitPrice = 28000;
+      const subtotal = montaje * unitPrice;
+
+      extras.push({
+        label: `${montaje} personal de montaje`,
+        unitPrice,
+        subtotal,
+      });
+    }
+
+    if (adicionales > 0) {
+      const unitPrice = 20000;
+      const subtotal = adicionales * unitPrice;
+
+      extras.push({
+        label: `${adicionales} extras`,
+        unitPrice,
+        subtotal,
+      });
+    }
+  }
+
+  // =========================
+  // OTROS / SERVICIO DE PRUEBA
+  // =========================
+  else {
+    if (!base) base = 50000;
+
+    const cantidad = Number(
+      detail.mainQty ??
+      detail.cantidad ??
+      1
+    );
+
+    const extrasCantidad = Number(
+      detail.extraQty ??
+      detail.extras ??
+      0
+    );
+
+    if (cantidad > 1) {
+      const unitPrice = 20000;
+      const subtotal = (cantidad - 1) * unitPrice;
+
+      extras.push({
+        label: `${cantidad - 1} unidades adicionales`,
+        unitPrice,
+        subtotal,
+      });
+    }
+
+    if (extrasCantidad > 0) {
+      const unitPrice = 15000;
+      const subtotal = extrasCantidad * unitPrice;
+
+      extras.push({
+        label: `${extrasCantidad} extras`,
+        unitPrice,
+        subtotal,
+      });
+    }
+  }
+
+  const extrasTotal = extras.reduce(
+    (sum, item) => sum + item.subtotal,
+    0
+  );
+
   return {
-    base: prices.base,
+    base,
     extras,
-    total,
+    total: base + extrasTotal,
   };
 }
 
