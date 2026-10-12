@@ -1776,7 +1776,7 @@ function RequestForm({ data, seed, goto }) {
       .then((rows) => {
         if (alive) {
           setSalones(rows);
-          setSalonId((current) => rows.some((s) => String(s.id) === String(current)) ? current : "");
+          setSalonId((current) => rows.some( (s) => String(s.id) === String(current) && s.available) ? current : "");
         }
       })
       .catch((x) => {

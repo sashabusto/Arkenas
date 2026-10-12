@@ -29,6 +29,74 @@
     .catalog-help{display:flex;align-items:center;gap:10px;padding:11px 13px;border-radius:13px;background:#f6f0fa;color:#5d4a70;margin-bottom:14px}.catalog-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.catalog-item{border:1px solid #e3d8ed;border-radius:16px;background:#fff;padding:14px;display:grid;grid-template-columns:38px 1fr auto;gap:10px;align-items:center;cursor:grab;user-select:none;transition:.18s ease}.catalog-item:hover{box-shadow:0 10px 24px rgba(55,31,81,.09);transform:translateY(-1px)}.catalog-item.dragging{opacity:.45;transform:scale(.98)}.catalog-item.drag-over{border-color:#7b55b7;background:#f5effa}.drag-handle{width:36px;height:48px;border-radius:10px;background:#f1ebf7;color:#65458e;display:grid;place-items:center;font-size:1.25rem;letter-spacing:-3px}.catalog-name{font-weight:800;line-height:1.2}.catalog-pos{width:31px;height:31px;border-radius:50%;background:#2b1745;color:#fff;display:grid;place-items:center;font-size:.8rem;font-weight:800}.catalog-price{font-size:.82rem;color:var(--muted);margin-top:4px}
     .support-row{display:flex;justify-content:space-between;gap:12px;align-items:center;border-top:1px solid #eee8f3;padding:11px 0}.support-row:first-of-type{border-top:0}
     dialog{border:0;padding:0;border-radius:20px;width:min(530px,calc(100% - 30px));box-shadow:0 28px 80px rgba(30,14,48,.32);color:var(--ink)}dialog::backdrop{background:rgba(20,11,34,.55);backdrop-filter:blur(3px)}.dialog-head{padding:19px 21px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}.dialog-head h3{margin:0}.dialog-body{padding:20px}.dialog-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:15px}.close-x{border:0;background:#f1ebf7;color:#4f356e;border-radius:10px;width:34px;height:34px;font-size:1.1rem}
+    .salon-calendar{
+    display:grid;
+    grid-template-columns:repeat(7,1fr);
+    gap:8px;
+    margin-top:14px
+  }
+
+  .salon-cal-dow{
+    text-align:center;
+    font-size:.75rem;
+    font-weight:800;
+    color:var(--muted);
+    padding:6px
+  }
+
+  .salon-cal-day{
+    min-height:68px;
+    border:1px solid var(--line);
+    border-radius:12px;
+    background:#fff;
+    cursor:pointer;
+    display:flex;
+    flex-direction:column;
+    align-items:flex-start;
+    justify-content:space-between;
+    padding:9px;
+    color:var(--ink)
+  }
+
+  .salon-cal-day:hover{
+    border-color:#6b45a3;
+    background:#f8f4fc
+  }
+
+  .salon-cal-day.blocked{
+    background:#fff1df;
+    border-color:#e6aa5a;
+    color:#784400
+  }
+
+  .salon-cal-day.event{
+    background:#6842a5;
+    border-color:#6842a5;
+    color:#fff;
+    cursor:not-allowed
+  }
+
+  .salon-cal-day.past{
+    opacity:.35;
+    cursor:not-allowed
+  }
+
+  .salon-cal-day small{
+    font-size:.65rem
+  }
+
+  .salon-calendar-toolbar{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:1rem;
+    margin:12px 0
+  }
+
+  .salon-calendar-toolbar h3{
+    margin:0;
+    text-align:center
+  }
     @media(max-width:980px){.stats{grid-template-columns:1fr 1fr}.span-7,.span-6,.span-5{grid-column:span 12}.catalog-grid{grid-template-columns:1fr 1fr}}
     @media(max-width:650px){.shell{padding:18px 14px 42px}.topbar-in{padding:12px 14px}.top-actions .hide-sm{display:none}.hero-admin{padding:23px 20px}.stats{grid-template-columns:1fr 1fr;gap:9px}.stat{padding:14px}.catalog-grid{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.section-nav{top:58px;overflow:auto;flex-wrap:nowrap}.section-nav button{white-space:nowrap}.panel-card{padding:17px}}
   </style>
@@ -67,10 +135,10 @@
       <div class="stat"><span class="k">Clientes</span><span class="v" id="statUsers">—</span><span class="s">cuentas activas</span></div>
       <div class="stat"><span class="k">Proveedores</span><span class="v" id="statProviders">—</span><span class="s">perfiles registrados</span></div>
       <div class="stat"><span class="k">Catálogo</span><span class="v" id="statCatalog">—</span><span class="s">eventos publicados</span></div>
-    </section>
+      
 
     <nav class="section-nav" aria-label="Secciones del panel">
-      <button onclick="goSection('reports-section')">Reportes</button><button onclick="goSection('users-section')">Clientes</button><button onclick="goSection('providers-section')">Proveedores</button><button onclick="goSection('catalog-section')">Catálogo</button><button onclick="goSection('support-section')">Soporte</button>
+      <button onclick="goSection('reports-section')">Reportes</button><button onclick="goSection('users-section')">Clientes</button><button onclick="goSection('providers-section')">Proveedores</button><button onclick="goSection('catalog-section')">Catálogo</button><button onclick="goSection('support-section')">Soporte</button><button onclick="goSection('salons-section')">Salones</button>
     </nav>
 
     <div class="layout">
@@ -85,16 +153,57 @@
           <div class="field"><label>Descripción del servicio</label><textarea id="new-desc" placeholder="Qué ofrece este proveedor"></textarea></div><div class="field"><label>Contraseña inicial</label><input id="new-pass" type="password" placeholder="Opcional: se genera una si queda vacío"></div><button class="btn" onclick="createProvider()">Crear proveedor</button><p id="providerMsg" class="muted mini" style="margin:10px 0 0"></p>
         </div>
       </section>
-
+      
       <section id="catalog-section" class="panel-card span-12"><div class="card-head"><div><h2>Orden del catálogo</h2><p class="muted mini">El orden que ves acá es el que verá el cliente.</p></div><div class="icon">↕</div></div><div class="catalog-help"><b>Arrastrar y soltar:</b><span>mantené apretada una tarjeta, arrastrala hasta la posición nueva y soltala. El orden se guarda automáticamente.</span></div><div id="catalog" class="catalog-grid">Cargando…</div></section>
     </div>
   </main>
+  <section
+    id="salons-section"
+    class="panel-card span-12"
+  >
+    <div class="card-head">
+      <div>
+        <h2>Disponibilidad de salones</h2>
+        <p class="muted mini">
+          Seleccioná un salón y marcá los días en los que no estará disponible.
+        </p>
+      </div>
 
+      <div class="icon">S</div>
+    </div>
+
+    <div class="field">
+      <label for="adminSalonSelect">
+        Salón
+      </label>
+
+      <select
+        id="adminSalonSelect"
+        onchange="selectAdminSalon()"
+      >
+        <option value="">
+          Seleccioná un salón
+        </option>
+      </select>
+    </div>
+
+    <div id="salonCalendarHeader"></div>
+
+    <div
+      id="salonCalendar"
+      class="salon-calendar"
+    ></div>
+
+    <p
+      id="salonCalendarMsg"
+      class="muted mini"
+    ></p>
+  </section>
   <dialog id="editorModal"><div class="dialog-head"><h3 id="modalTitle">Editar</h3><button class="close-x" onclick="closeModal()" aria-label="Cerrar">×</button></div><div id="modalBody" class="dialog-body"></div></dialog>
 
 <script>
 let token=localStorage.getItem('arkenas_admin_token')||'';
-let usersData=[],providersData=[],reportsData=[],catalogData=[],userPage=0,providerPage=0;const PAGE=30;
+let usersData=[],providersData=[],reportsData=[],catalogData=[],userPage=0,providerPage=0;const PAGE=30;let salonsData=[]; let selectedSalonId=''; let salonCalendarData=null; let salonCalendarMonth=new Date();
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const money=n=>new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',maximumFractionDigits:0}).format(Number(n)||0);
@@ -103,7 +212,7 @@ function goSection(id){$(id)?.scrollIntoView({behavior:'smooth',block:'start'})}
 function showPanel(){ $('login').style.display='none';$('panel').style.display='block';$('topLogout').style.display='inline-flex' }
 async function login(){try{const d=await api('/api/admin/login',{method:'POST',body:JSON.stringify({usuario:$('user').value,password:$('pass').value})});token=d.token;localStorage.setItem('arkenas_admin_token',token);showPanel();await loadAll()}catch(e){$('loginMsg').textContent=e.message||'No se pudo iniciar sesión'}}
 function logout(){localStorage.removeItem('arkenas_admin_token');location.reload()}
-async function loadAll(){await Promise.all([loadReports(),loadUsers(),loadProviders(),loadCatalog(),loadSupport()]);updateStats()}
+async function loadAll(){await Promise.all([loadReports(),loadUsers(),loadProviders(),loadCatalog(),loadSalons(),loadSupport()]);updateStats()}
 function updateStats(){$('statReports').textContent=reportsData.filter(r=>r.estado==='PENDIENTE').length;$('statUsers').textContent=usersData.length;$('statProviders').textContent=providersData.length;$('statCatalog').textContent=catalogData.length}
 
 async function loadReports(){try{reportsData=await api('/api/admin/reportes');$('reports').innerHTML=reportsData.length?reportsData.map(r=>`<article class="item"><div class="item-top"><div><div class="item-title">Reporte #${r.id} · ${esc(r.proveedor?.nombre||'Proveedor')}</div><div class="meta">Cliente: ${esc(r.usuario?.correo||r.usuario?.id||'')} · Evento #${r.eventId}</div></div><span class="pill ${r.estado==='PENDIENTE'?'pending':'ok'}">${esc(r.estado)}</span></div><p style="margin:11px 0">${esc(r.descripcion)}</p>${r.foto?`<img src="${esc(r.foto)}" alt="Prueba del reporte" style="display:block;width:100%;max-height:230px;object-fit:cover;border-radius:12px;margin:.6rem 0">`:''}${r.estado==='PENDIENTE'?`<div class="field"><label>Justificación</label><textarea id="reason-${r.id}" placeholder="Explicá por qué el reporte es válido o no"></textarea></div><div class="row"><button class="btn small" onclick="evalReport(${r.id},true)">Marcar válido</button><button class="btn secondary small" onclick="evalReport(${r.id},false)">Marcar no válido</button></div>`:`<p class="muted mini" style="margin-bottom:0">Evaluación registrada.</p>`}</article>`).join(''):'<p class="muted">No hay reportes.</p>';updateStats()}catch(e){$('reports').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
@@ -124,6 +233,240 @@ function deleteProvider(id){openModal('Eliminar proveedor',`<p class="muted">Ind
 async function confirmDeleteProvider(id){const reason=$('m-reason').value.trim();if(reason.length<30)return alert('El motivo debe tener al menos 30 caracteres.');try{await api('/api/admin/proveedores/'+id,{method:'DELETE',body:JSON.stringify({motivo:reason})});closeModal();await loadProviders()}catch(e){alert(e.message||'No se pudo eliminar el proveedor.')}}
 async function createProvider(){const payload={cuit:Number($('new-cuit').value),nombre:$('new-name').value.trim(),categoria:$('new-cat').value.trim(),descripcion:$('new-desc').value.trim(),stockInicial:Number($('new-stock').value||0),correo:$('new-email').value.trim()||null,usuarioLogin:$('new-user').value.trim()||null,contrasena:$('new-pass').value||null};try{const d=await api('/api/admin/proveedores',{method:'POST',body:JSON.stringify(payload)});$('providerMsg').className='ok mini';$('providerMsg').textContent=`Proveedor creado. Usuario: ${d.usuario} · Contraseña inicial: ${d.contrasenaInicial}. Guardá estas credenciales para entregárselas.`;['new-cuit','new-name','new-cat','new-stock','new-email','new-user','new-desc','new-pass'].forEach(id=>$(id).value='');await loadProviders()}catch(e){$('providerMsg').className='error mini';$('providerMsg').textContent=e.message||'No se pudo crear el proveedor.'}}
 
+async function loadSalons(){
+  try{
+    salonsData=await api('/api/admin/salones');
+
+    $('adminSalonSelect').innerHTML=
+      '<option value="">Seleccioná un salón</option>'+
+      salonsData.map(s=>
+        `<option value="${s.id}">
+          ${esc(s.name)} · hasta ${s.capacity} personas
+        </option>`
+      ).join('');
+  }catch(e){
+    $('salonCalendarMsg').className='error mini';
+    $('salonCalendarMsg').textContent=
+      e.message||'No se pudieron cargar los salones.';
+  }
+}
+
+
+async function selectAdminSalon(){
+  selectedSalonId=$('adminSalonSelect').value;
+
+  if(!selectedSalonId){
+    salonCalendarData=null;
+    $('salonCalendar').innerHTML='';
+    $('salonCalendarHeader').innerHTML='';
+    return;
+  }
+
+  salonCalendarMonth=new Date();
+
+  await loadSalonCalendar();
+}
+
+
+async function loadSalonCalendar(){
+  if(!selectedSalonId)return;
+
+  try{
+    salonCalendarData=
+      await api(
+        `/api/admin/salones/${selectedSalonId}/calendario`
+      );
+
+    renderSalonCalendar();
+  }catch(e){
+    $('salonCalendarMsg').className='error mini';
+    $('salonCalendarMsg').textContent=
+      e.message||'No se pudo cargar el calendario.';
+  }
+}
+
+
+function changeSalonMonth(delta){
+  salonCalendarMonth=
+    new Date(
+      salonCalendarMonth.getFullYear(),
+      salonCalendarMonth.getMonth()+delta,
+      1
+    );
+
+  renderSalonCalendar();
+}
+
+
+function renderSalonCalendar(){
+  if(!salonCalendarData)return;
+
+  const year=salonCalendarMonth.getFullYear();
+  const month=salonCalendarMonth.getMonth();
+
+  const title=
+    salonCalendarMonth.toLocaleDateString(
+      'es-AR',
+      {
+        month:'long',
+        year:'numeric'
+      }
+    );
+
+  const blocked=
+    new Set(
+      (salonCalendarData.blocked||[])
+        .map(x=>x.date)
+    );
+
+  const events=
+    new Map(
+      (salonCalendarData.events||[])
+        .map(x=>[x.date,x])
+    );
+
+  $('salonCalendarHeader').innerHTML=`
+    <div class="salon-calendar-toolbar">
+      <button
+        class="btn secondary small"
+        onclick="changeSalonMonth(-1)"
+      >
+        ←
+      </button>
+
+      <div>
+        <h3>${esc(salonCalendarData.salon.name)}</h3>
+        <div class="muted mini">${esc(title)}</div>
+      </div>
+
+      <button
+        class="btn secondary small"
+        onclick="changeSalonMonth(1)"
+      >
+        →
+      </button>
+    </div>
+
+    <p class="muted mini">
+      Tocá un día para bloquearlo o liberarlo.
+      Los días violetas tienen un evento reservado.
+    </p>
+  `;
+
+  const first=
+    new Date(year,month,1);
+
+  const offset=
+    (first.getDay()+6)%7;
+
+  const total=
+    new Date(year,month+1,0).getDate();
+
+  const cells=[];
+
+  ['Lu','Ma','Mi','Ju','Vi','Sa','Do']
+    .forEach(day=>{
+      cells.push(
+        `<span class="salon-cal-dow">${day}</span>`
+      );
+    });
+
+  for(let i=0;i<offset;i++){
+    cells.push('<span></span>');
+  }
+
+  const today=
+    new Date();
+
+  today.setHours(0,0,0,0);
+
+  for(let day=1;day<=total;day++){
+    const date=
+      new Date(year,month,day);
+
+    const iso=
+      `${year}-${String(month+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+
+    const past=date<today;
+    const hasEvent=events.has(iso);
+    const isBlocked=blocked.has(iso);
+
+    let cls='salon-cal-day';
+    let status='Disponible';
+    let disabled='';
+
+    if(past){
+      cls+=' past';
+      disabled='disabled';
+      status='';
+    }
+    else if(hasEvent){
+      cls+=' event';
+      disabled='disabled';
+      status='Evento';
+    }
+    else if(isBlocked){
+      cls+=' blocked';
+      status='No disponible';
+    }
+
+    const click=
+      !past&&!hasEvent
+        ? `onclick="toggleSalonDate('${iso}',${!isBlocked})"`
+        : '';
+
+    cells.push(`
+      <button
+        type="button"
+        class="${cls}"
+        ${disabled}
+        ${click}
+      >
+        <b>${day}</b>
+        ${status
+          ? `<small>${status}</small>`
+          : ''
+        }
+      </button>
+    `);
+  }
+
+  $('salonCalendar').innerHTML=
+    cells.join('');
+}
+
+
+async function toggleSalonDate(date,blocked){
+  if(!selectedSalonId)return;
+
+  $('salonCalendarMsg').className='muted mini';
+  $('salonCalendarMsg').textContent='Guardando…';
+
+  try{
+    await api(
+      `/api/admin/salones/${selectedSalonId}/disponibilidad`,
+      {
+        method:'PUT',
+        body:JSON.stringify({
+          fecha:date,
+          bloqueado:blocked
+        })
+      }
+    );
+
+    $('salonCalendarMsg').className='ok mini';
+    $('salonCalendarMsg').textContent=
+      blocked
+        ? 'Fecha marcada como no disponible.'
+        : 'Fecha liberada.';
+
+    await loadSalonCalendar();
+  }catch(e){
+    $('salonCalendarMsg').className='error mini';
+    $('salonCalendarMsg').textContent=
+      e.message||'No se pudo guardar la disponibilidad.';
+  }
+}
 let dragIndex=null;
 async function loadCatalog(){try{catalogData=await api('/api/admin/catalogo');renderCatalog();updateStats()}catch(e){$('catalog').innerHTML='<p class="error">'+esc(e.message)+'</p>'}}
 function renderCatalog(){$('catalog').innerHTML=catalogData.length?catalogData.map((c,i)=>`<article class="catalog-item" draggable="true" data-index="${i}" ondragstart="dragCatalog(event,${i})" ondragend="endDrag(event)" ondragover="dragOver(event)" ondragleave="event.currentTarget.classList.remove('drag-over')" ondrop="dropCatalog(event,${i})" title="Mantené apretado y arrastrá"><span class="drag-handle" aria-hidden="true">⋮⋮</span><div><div class="catalog-name">${esc(c.name)}</div><div class="catalog-price">${esc(c.type)} · ${money(c.price)}</div></div><span class="catalog-pos">${i+1}</span></article>`).join(''):'<p class="muted">Sin eventos publicados.</p>'}

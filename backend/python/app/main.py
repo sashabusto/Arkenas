@@ -217,6 +217,19 @@ def ensure_runtime_schema():
             ) ENGINE=InnoDB"""
         )
         cur.execute(
+            """CREATE TABLE IF NOT EXISTS DisponibilidadSalon (
+                IDSalon INT NOT NULL,
+                Fecha DATE NOT NULL,
+                Motivo VARCHAR(180) NULL,
+                PRIMARY KEY (IDSalon, Fecha),
+                KEY idx_disp_salon_fecha (Fecha, IDSalon),
+                CONSTRAINT fk_disp_salon
+                    FOREIGN KEY (IDSalon)
+                    REFERENCES Salon(IDSalon)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB"""
+        )
+        cur.execute(
             """CREATE TABLE IF NOT EXISTS EventoProveedorDetalle (
                 IDEvento INT NOT NULL,
                 DNIoCUIT BIGINT NOT NULL,
@@ -589,21 +602,86 @@ def unavailable_dates():
 
 
 @app.get("/api/salones")
-def get_salons(fecha: str, cantidad: int = 1):
+def get_salons(
+    fecha: str,
+    cantidad: int = 1,
+    excludeEventId: int | None = None,
+):
     event_date = parse_date(fecha, "fecha")
+
     with db_conn() as conn:
         cur = conn.cursor()
+
         cur.execute(
-            "SELECT s.IDSalon,s.Nombre,s.Direccion,s.Capacidad,s.Descripcion FROM Salon s "
-            "WHERE s.Activo=1 AND s.Capacidad >= %s AND NOT EXISTS ("
-            "SELECT 1 FROM Evento e WHERE e.IDSalon=s.IDSalon AND e.Estado <> 'CANCELADO' AND e.FechaEvento=%s"
-            ") ORDER BY s.Capacidad,s.Nombre",
-            (max(1, cantidad), event_date),
+            "SELECT IDSalon,Nombre,Direccion,Capacidad,Descripcion "
+            "FROM Salon "
+            "WHERE Activo=1 "
+            "AND Capacidad >= %s "
+            "ORDER BY Capacidad,Nombre",
+            (max(1, cantidad),),
         )
-        return [
-            {"id": r["IDSalon"], "name": r["Nombre"], "address": r["Direccion"], "capacity": r["Capacidad"], "desc": r["Descripcion"] or ""}
-            for r in cur.fetchall()
-        ]
+
+        result = []
+
+        for salon in cur.fetchall():
+            salon_id = salon["IDSalon"]
+
+            # Bloqueo colocado manualmente por admin
+            cur.execute(
+                "SELECT 1 "
+                "FROM DisponibilidadSalon "
+                "WHERE IDSalon=%s AND Fecha=%s",
+                (
+                    salon_id,
+                    event_date,
+                ),
+            )
+
+            admin_blocked = cur.fetchone() is not None
+
+            # Evento reservado
+            if excludeEventId:
+                cur.execute(
+                    "SELECT 1 FROM Evento "
+                    "WHERE IDSalon=%s "
+                    "AND FechaEvento=%s "
+                    "AND Estado<>'CANCELADO' "
+                    "AND IDEvento<>%s",
+                    (
+                        salon_id,
+                        event_date,
+                        excludeEventId,
+                    ),
+                )
+            else:
+                cur.execute(
+                    "SELECT 1 FROM Evento "
+                    "WHERE IDSalon=%s "
+                    "AND FechaEvento=%s "
+                    "AND Estado<>'CANCELADO'",
+                    (
+                        salon_id,
+                        event_date,
+                    ),
+                )
+
+            event_reserved = cur.fetchone() is not None
+
+            available = (
+                not admin_blocked
+                and not event_reserved
+            )
+
+            result.append({
+                "id": salon_id,
+                "name": salon["Nombre"],
+                "address": salon["Direccion"],
+                "capacity": salon["Capacidad"],
+                "desc": salon["Descripcion"] or "",
+                "available": available,
+            })
+
+        return result
 
 
 @app.get("/api/disponibilidad-proveedores")
@@ -731,6 +809,21 @@ async def submit_request(
                 api_error("El salón seleccionado no existe.", 422, "salonId")
             if qty and salon["Capacidad"] < qty:
                 api_error("El salón seleccionado no tiene capacidad suficiente.", 422, "salonId")
+            cur.execute(
+                "SELECT 1 FROM DisponibilidadSalon "
+                "WHERE IDSalon=%s AND Fecha=%s",
+                (
+                    salon["IDSalon"],
+                    event_date,
+                ),
+            )
+
+            if cur.fetchone():
+                api_error(
+                    "Ese salón no está disponible para la fecha elegida.",
+                    409,
+                    "salonId",
+                )
             cur.execute("SELECT 1 FROM Evento WHERE IDSalon=%s AND FechaEvento=%s AND Estado <> 'CANCELADO'", (salon["IDSalon"], event_date))
             if cur.fetchone():
                 api_error("Ese salón ya no está disponible para la fecha elegida.", 409, "salonId")
@@ -1701,6 +1794,187 @@ def create_provider(payload: ProviderCreateIn, identity=Depends(require_role("ad
 
 class CatalogOrderIn(BaseModel):
     ids: list[int] = Field(min_length=1)
+
+class SalonAvailabilityIn(BaseModel):
+    fecha: str
+    bloqueado: bool
+
+
+@app.get("/api/admin/salones")
+def admin_salons(identity=Depends(require_role("admin"))):
+    get_admin(identity)
+
+    with db_conn() as conn:
+        cur = conn.cursor()
+
+        cur.execute(
+            "SELECT IDSalon,Nombre,Direccion,Capacidad,Descripcion "
+            "FROM Salon "
+            "WHERE Activo=1 "
+            "ORDER BY Nombre"
+        )
+
+        return [
+            {
+                "id": r["IDSalon"],
+                "name": r["Nombre"],
+                "address": r["Direccion"],
+                "capacity": r["Capacidad"],
+                "desc": r["Descripcion"] or "",
+            }
+            for r in cur.fetchall()
+        ]
+
+
+@app.get("/api/admin/salones/{salon_id}/calendario")
+def admin_salon_calendar(
+    salon_id: int,
+    identity=Depends(require_role("admin")),
+):
+    get_admin(identity)
+
+    with db_conn() as conn:
+        cur = conn.cursor()
+
+        cur.execute(
+            "SELECT IDSalon,Nombre "
+            "FROM Salon "
+            "WHERE IDSalon=%s AND Activo=1",
+            (salon_id,),
+        )
+
+        salon = cur.fetchone()
+
+        if not salon:
+            api_error("Salón no encontrado.", 404)
+
+        cur.execute(
+            "SELECT Fecha,Motivo "
+            "FROM DisponibilidadSalon "
+            "WHERE IDSalon=%s AND Fecha>=CURDATE() "
+            "ORDER BY Fecha",
+            (salon_id,),
+        )
+
+        blocked = [
+            {
+                "date": r["Fecha"].isoformat(),
+                "reason": r["Motivo"] or "Bloqueado por administración",
+            }
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            "SELECT IDEvento,FechaEvento,Tipo,Tema,Estado "
+            "FROM Evento "
+            "WHERE IDSalon=%s "
+            "AND Estado<>'CANCELADO' "
+            "AND FechaEvento>=CURDATE() "
+            "ORDER BY FechaEvento",
+            (salon_id,),
+        )
+
+        events = [
+            {
+                "id": r["IDEvento"],
+                "date": r["FechaEvento"].isoformat(),
+                "type": r["Tipo"],
+                "theme": r["Tema"] or "",
+                "status": r["Estado"],
+            }
+            for r in cur.fetchall()
+        ]
+
+        return {
+            "salon": {
+                "id": salon["IDSalon"],
+                "name": salon["Nombre"],
+            },
+            "blocked": blocked,
+            "events": events,
+        }
+
+
+@app.put("/api/admin/salones/{salon_id}/disponibilidad")
+def admin_salon_availability(
+    salon_id: int,
+    payload: SalonAvailabilityIn,
+    identity=Depends(require_role("admin")),
+):
+    get_admin(identity)
+
+    selected_date = parse_date(
+        payload.fecha,
+        "fecha",
+    )
+
+    if selected_date < date.today():
+        api_error(
+            "No podés modificar fechas pasadas.",
+            422,
+            "fecha",
+        )
+
+    with db_conn() as conn:
+        cur = conn.cursor()
+
+        cur.execute(
+            "SELECT 1 FROM Salon "
+            "WHERE IDSalon=%s AND Activo=1",
+            (salon_id,),
+        )
+
+        if not cur.fetchone():
+            api_error("Salón no encontrado.", 404)
+
+        # Si ya existe un evento, el admin no puede
+        # modificar manualmente esa fecha.
+        cur.execute(
+            "SELECT 1 FROM Evento "
+            "WHERE IDSalon=%s "
+            "AND FechaEvento=%s "
+            "AND Estado<>'CANCELADO'",
+            (
+                salon_id,
+                selected_date,
+            ),
+        )
+
+        if cur.fetchone():
+            api_error(
+                "Ese día ya tiene un evento reservado.",
+                409,
+                "fecha",
+            )
+
+        if payload.bloqueado:
+            cur.execute(
+                "INSERT INTO DisponibilidadSalon "
+                "(IDSalon,Fecha,Motivo) "
+                "VALUES (%s,%s,%s) "
+                "ON DUPLICATE KEY UPDATE "
+                "Motivo=VALUES(Motivo)",
+                (
+                    salon_id,
+                    selected_date,
+                    "Bloqueado por administración",
+                ),
+            )
+        else:
+            cur.execute(
+                "DELETE FROM DisponibilidadSalon "
+                "WHERE IDSalon=%s AND Fecha=%s",
+                (
+                    salon_id,
+                    selected_date,
+                ),
+            )
+
+    return {
+        "ok": True,
+        "date": selected_date.isoformat(),
+        "blocked": payload.bloqueado,
+    }
 
 
 @app.get("/api/admin/catalogo")
