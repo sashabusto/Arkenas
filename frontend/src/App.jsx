@@ -766,11 +766,16 @@ const api = {
   },
 
   // GET /api/salones
-  async getSalons(fecha, cantidad = 1) {
+  async getSalons(fecha, cantidad = 1, excludeEventId = null) {
     const params = new URLSearchParams({
       fecha,
       cantidad: String(Math.max(1, Number(cantidad) || 1)),
     });
+
+    if (excludeEventId) {
+      params.set("excludeEventId", String(excludeEventId));
+    }
+
     return request(`/api/salones?${params.toString()}`);
   },
 
@@ -2107,25 +2112,68 @@ function RequestForm({ data, seed, goto }) {
         {err.fecha && <p className="msg-err" role="alert">{err.fecha}</p>}
 
         <div style={{ marginTop: "1.6rem" }}>
-          <Switch checked={usaSalon} onChange={(v) => { setUsaSalon(v); setSalonId(""); if (!v) setVisita(""); }} label="Quiero usar uno de los salones de Arkenas" desc="Al activarlo te mostramos qué salones tienen capacidad y están libres para la fecha elegida." />
+          <Switch
+          checked={usaSalon}
+          onChange={(v) => {
+            setUsaSalon(v);
+            setSalonId("");
+
+            if (!v) setVisita("");
+          }}
+          label="Quiero usar uno de los salones de Arkenas"
+          desc="Te mostramos todos los salones con capacidad suficiente. Los ocupados para la fecha elegida aparecerán como no disponibles."
+        />
         </div>
         {usaSalon && fecha && (
           <div className="field">
-            <label htmlFor="salon-select">Salón disponible</label>
+            <label htmlFor="salon-select">Salón de Arkenas</label>
             <select
               id="salon-select"
               className="input"
               value={salonId}
-              onChange={(e) => { setSalonId(e.target.value); setErr((e0) => ({ ...e0, salonId: undefined })); }}
+              onChange={(e) => {
+                setSalonId(e.target.value);
+
+                setErr((e0) => ({
+                  ...e0,
+                  salonId: undefined,
+                }));
+              }}
               disabled={salonesBusy}
             >
-              <option value="">{salonesBusy ? "Buscando salones disponibles…" : "Seleccioná un salón"}</option>
+              <option value="">
+                {salonesBusy
+                  ? "Consultando disponibilidad…"
+                  : "Seleccioná un salón"}
+              </option>
+
               {salones.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} · hasta {s.capacity} personas
+                <option
+                  key={s.id}
+                  value={s.id}
+                  disabled={!s.available}
+                >
+                  {s.name} · hasta {s.capacity} personas ·{" "}
+                  {s.available ? "Disponible" : "No disponible"}
                 </option>
               ))}
             </select>
+
+            {err.salonId && (
+              <p className="msg-err" role="alert">
+                {err.salonId}
+              </p>
+            )}
+
+            {!salonesBusy &&
+              salones.length > 0 &&
+              !salones.some((s) => s.available) &&
+              !err.salonId && (
+                <p className="notice">
+                  Ninguno de los salones con capacidad suficiente está disponible
+                  para esta fecha.
+                </p>
+              )}
             {err.salonId && <p className="msg-err" role="alert">{err.salonId}</p>}
             {!salonesBusy && !salones.length && !err.salonId && (
               <p className="notice">No hay salones disponibles para esa fecha y cantidad de personas.</p>
@@ -2760,21 +2808,134 @@ function GeneralReviewForm({ user, providers, onPost }) {
 
 /* ============================ PANEL DE PROVEEDOR ============================ */
 
-function ProviderAvailabilityCalendar({ blocked, events, onToggle, disabled, value, onSelect }) {
+function ProviderAvailabilityCalendar({
+  blocked,
+  events,
+  disabled,
+  value,
+  onSelect,
+}) {
   const minISO = toISO(new Date());
   const now = new Date();
-  const [cur, setCur] = useState({ y: now.getFullYear(), m: now.getMonth() });
+
+  const [cur, setCur] = useState({
+    y: now.getFullYear(),
+    m: now.getMonth(),
+  });
+
   const first = new Date(cur.y, cur.m, 1);
   const offset = (first.getDay() + 6) % 7;
   const total = new Date(cur.y, cur.m + 1, 0).getDate();
-  const cells = [...Array(offset).fill(null), ...Array.from({ length: total }, (_, k) => k + 1)];
-  const shift = (n) => setCur(({ y, m }) => { const d = new Date(y, m + n, 1); return { y: d.getFullYear(), m: d.getMonth() }; });
-  const title = first.toLocaleDateString("es-AR", { month: "long", year: "numeric" });
-  return <div className="cal provider-cal">
-    <div className="cal-head"><button className="icon-btn" onClick={() => shift(-1)}>‹</button><strong>{title.charAt(0).toUpperCase() + title.slice(1)}</strong><button className="icon-btn" onClick={() => shift(1)}>›</button></div>
-    <div className="cal-grid">{["Lu","Ma","Mi","Ju","Vi","Sa","Do"].map((d) => <span className="cal-dow" key={d}>{d}</span>)}{cells.map((d,i) => { if (!d) return <span key={`e${i}`} />; const iso=toISO(new Date(cur.y,cur.m,d)); const past=iso<minISO; const hasEvent=events.has(iso); const isBlocked=blocked.has(iso); const cls=`cal-day${value===iso?" sel":""}${hasEvent?" event-day":""}${isBlocked?" provider-blocked":""}${past?" past":""}`; return <button key={iso} className={cls} disabled={disabled||past} onClick={() => { onSelect(iso); if (!hasEvent) onToggle(iso); }} title={hasEvent?"Evento contratado":isBlocked?"No disponible - tocar para liberar":"Disponible - tocar para bloquear"}>{d}</button>; })}</div>
-    <div className="cal-legend"><span><i className="sw free"/>Disponible</span><span><i className="sw provider-blocked"/>No disponible</span><span><i className="sw event-day"/>Evento contratado</span></div>
-  </div>;
+
+  const cells = [
+    ...Array(offset).fill(null),
+    ...Array.from({ length: total }, (_, k) => k + 1),
+  ];
+
+  const shift = (n) =>
+    setCur(({ y, m }) => {
+      const d = new Date(y, m + n, 1);
+
+      return {
+        y: d.getFullYear(),
+        m: d.getMonth(),
+      };
+    });
+
+  const title = first.toLocaleDateString("es-AR", {
+    month: "long",
+    year: "numeric",
+  });
+
+  return (
+    <div className="cal provider-cal">
+      <div className="cal-head">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => shift(-1)}
+        >
+          ‹
+        </button>
+
+        <strong>
+          {title.charAt(0).toUpperCase() + title.slice(1)}
+        </strong>
+
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => shift(1)}
+        >
+          ›
+        </button>
+      </div>
+
+      <div className="cal-grid">
+        {["Lu", "Ma", "Mi", "Ju", "Vi", "Sa", "Do"].map((d) => (
+          <span className="cal-dow" key={d}>
+            {d}
+          </span>
+        ))}
+
+        {cells.map((d, i) => {
+          if (!d) {
+            return <span key={`e${i}`} />;
+          }
+
+          const iso = toISO(new Date(cur.y, cur.m, d));
+
+          const past = iso < minISO;
+          const hasEvent = events.has(iso);
+          const isBlocked = blocked.has(iso);
+          const selected = value === iso;
+
+          const cls =
+            `cal-day` +
+            `${hasEvent ? " event-day" : ""}` +
+            `${isBlocked ? " provider-blocked" : ""}` +
+            `${selected ? " provider-selected" : ""}` +
+            `${past ? " past" : ""}`;
+
+          return (
+            <button
+              type="button"
+              key={iso}
+              className={cls}
+              disabled={disabled || past}
+              onClick={() => onSelect(iso)}
+              title={
+                hasEvent
+                  ? "Evento contratado"
+                  : isBlocked
+                  ? "No disponible"
+                  : "Disponible"
+              }
+            >
+              {d}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="cal-legend">
+        <span>
+          <i className="sw free" />
+          Disponible
+        </span>
+
+        <span>
+          <i className="sw provider-blocked" />
+          No disponible
+        </span>
+
+        <span>
+          <i className="sw event-day" />
+          Evento contratado
+        </span>
+      </div>
+    </div>
+  );
 }
 
 function ProviderDashboard({ providerAcc, data, onUpdate }) {
@@ -2884,20 +3045,110 @@ function ProviderDashboard({ providerAcc, data, onUpdate }) {
 
       <section className="fblock">
         <div className="provider-calendar-title">
-          <div><h2>Calendario de disponibilidad</h2><p className="hint">Tocá un día libre para marcarlo como no disponible. Tocarlo otra vez lo libera. Los eventos ya contratados aparecen en violeta y no se pueden modificar desde el calendario.</p></div>
+          <div><h2>Calendario de disponibilidad</h2><p className="hint">
+            Seleccioná un día para consultar su estado. Después podés marcarlo
+            como disponible o no disponible con el botón que aparece debajo.
+            Los eventos ya contratados aparecen en violeta y no se pueden modificar.
+          </p></div>
           <div className="calendar-stats"><span><b>{(calendarData.blocked || []).length}</b> días bloqueados</span><span><b>{(calendarData.events || []).length}</b> eventos próximos</span></div>
         </div>
-        <ProviderAvailabilityCalendar blocked={blockedSet} events={eventSet} onToggle={toggleUnavailableDate} disabled={calendarBusy} value={calendarValue} onSelect={setCalendarValue} />
-        {calendarValue && <div className="calendar-detail">
+        <ProviderAvailabilityCalendar blocked={blockedSet} events={eventSet} disabled={calendarBusy} value={calendarValue} onSelect={setCalendarValue} />
+        {calendarValue && (
+        <div className="calendar-detail">
           <strong>{fmtDate(calendarValue)}</strong>
-          {(calendarData.events || []).filter((e) => e.date === calendarValue).map((e) => <div className="provider-event-detail" key={e.id}>
-            <b>Evento #{e.id} · {e.type}</b>
-            <span>{e.client ? `Cliente: ${e.client}` : ""}{e.theme ? ` · Temática: ${e.theme}` : ""}{e.guests ? ` · ${e.guests} invitados` : ""}</span>
-            <span>Locación: {e.location || "A confirmar"} · Estado: {e.status}</span>
-          </div>)}
-          {(calendarData.blocked || []).some((x) => x.date === calendarValue) && <div><b>No disponible:</b> este día fue bloqueado por vos.</div>}
-          {!(calendarData.events || []).some((e) => e.date === calendarValue) && !(calendarData.blocked || []).some((x) => x.date === calendarValue) && <div><b>Disponible:</b> podés recibir una contratación este día.</div>}
-        </div>}
+
+          {(calendarData.events || [])
+            .filter((e) => e.date === calendarValue)
+            .map((e) => (
+              <div
+                className="provider-event-detail"
+                key={e.id}
+              >
+                <b>
+                  Evento #{e.id} · {e.type}
+                </b>
+
+                <span>
+                  {e.client
+                    ? `Cliente: ${e.client}`
+                    : ""}
+
+                  {e.theme
+                    ? ` · Temática: ${e.theme}`
+                    : ""}
+
+                  {e.guests
+                    ? ` · ${e.guests} invitados`
+                    : ""}
+                </span>
+
+                <span>
+                  Locación: {e.location || "A confirmar"} · Estado:{" "}
+                  {e.status}
+                </span>
+              </div>
+            ))}
+
+          {(calendarData.events || []).some(
+            (e) => e.date === calendarValue
+          ) ? (
+            <div className="calendar-status-event">
+              <b>Evento contratado</b>
+
+              <span>
+                Esta fecha ya está ocupada por un evento y no se puede modificar.
+              </span>
+            </div>
+          ) : blockedSet.has(calendarValue) ? (
+            <div className="calendar-status-blocked">
+              <div>
+                <b>No disponible</b>
+
+                <span className="muted small block">
+                  Marcaste este día como no disponible para contrataciones.
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={calendarBusy}
+                onClick={() =>
+                  toggleUnavailableDate(calendarValue)
+                }
+              >
+                {calendarBusy
+                  ? "Guardando…"
+                  : "Volver a marcar como disponible"}
+              </button>
+            </div>
+          ) : (
+            <div className="calendar-status-free">
+              <div>
+                <b>Disponible</b>
+
+                <span className="muted small block">
+                  Actualmente podés recibir una contratación este día.
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={calendarBusy}
+                onClick={() =>
+                  toggleUnavailableDate(calendarValue)
+                }
+              >
+                {calendarBusy
+                  ? "Guardando…"
+                  : "Marcar como no disponible"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+        
 
         <div className="provider-upcoming">
           <h3>Próximos eventos asignados</h3>
@@ -3438,6 +3689,42 @@ const CSS = `
 .ark .pay-provider-detail{display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end;align-items:center;color:var(--suave);text-align:right}
 .ark .pay-provider-detail>span{background:var(--lila);border-radius:999px;padding:.25rem .55rem}
 .ark .cal-day.provider-blocked,.ark .sw.provider-blocked{background:#F0B35A;color:#4E2B00;text-decoration:none}
+.ark .cal-day.provider-selected{
+  outline:3px solid var(--ciruela);
+  outline-offset:2px;
+}
+
+.ark .cal-day.provider-selected.provider-blocked{
+  outline:3px solid var(--ciruela);
+}
+
+.ark .cal-day.provider-selected.event-day{
+  outline:3px solid var(--dorado);
+}
+
+.ark .calendar-status-free,
+.ark .calendar-status-blocked,
+.ark .calendar-status-event{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:1rem;
+  flex-wrap:wrap;
+  padding-top:.65rem;
+  border-top:1px solid var(--linea);
+}
+
+.ark .calendar-status-free{
+  color:#166044;
+}
+
+.ark .calendar-status-blocked{
+  color:#6D3B00;
+}
+
+.ark .calendar-status-event{
+  color:var(--ciruela);
+}
 .ark .cal-day.event-day,.ark .sw.event-day{background:#7950B8;color:#fff;text-decoration:none}
 .ark .calendar-detail{margin-top:.8rem;background:var(--lila);border-radius:12px;padding:.8rem 1rem;display:grid;gap:.55rem}
 .ark .provider-event-detail{display:grid;gap:.18rem;padding-top:.5rem;border-top:1px solid var(--linea)}
