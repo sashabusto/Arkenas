@@ -407,8 +407,10 @@ def register(payload: RegisterIn):
                 "INSERT INTO Usuario (DNIoCUIT, Correo, Contrasena, Nombre, Telefono) VALUES (%s,%s,%s,%s,%s)",
                 (dni, correo, password_hash, payload.nombre.strip(), payload.telefono.strip()),
             )
-    return {"ok": True, "role": "admin" if account_type == "admin" else "cliente"}
+    if account_type == "admin":
+        return {"ok": True, "role": "admin"}
 
+    return {"ok": True, "role": "cliente"}
 
 @app.post("/api/auth/login")
 def login(payload: LoginIn):

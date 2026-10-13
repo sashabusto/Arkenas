@@ -1379,10 +1379,11 @@ function RegisterForm({ onDone }) {
     try {
       const result = await api.register(f);
       if (result.role === "admin") {
-        window.location.assign("/admin");
-        return;
+        // La creación de la cuenta no debe iniciar sesión en el panel.
+        localStorage.removeItem("arkenas_admin_token");
+        localStorage.removeItem("arkenas_admin_session");
       }
-      onDone();
+      onDone(result.role);
     } catch (x) {
       setErr({ [x.field || "general"]: x.message || "No pudimos crear la cuenta. Probá de nuevo." });
       setBusy(false);
@@ -1479,10 +1480,24 @@ function AuthScreen({ onLogin, onProviderLogin }) {
             <button role="tab" aria-selected={mode === "register"} className={mode === "register" ? "on" : ""} onClick={() => { setMode("register"); setNotice(""); }}>Registrarme</button>
           </div>
         )}
-        {mode === "login" ? (
+        {mode === "admin-success" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: ".8rem" }}>
+            <h1 className="auth-title">Cuenta creada correctamente</h1>
+            <p className="muted">Tu cuenta de administrador ya está registrada. Ahora iniciá sesión con el correo y la contraseña que elegiste.</p>
+            <a className="btn btn-primary block-btn" style={{ display: "block", textAlign: "center", textDecoration: "none", marginTop: 0 }} href="/admin">Ir al inicio de sesión de administrador</a>
+          </div>
+        ) : mode === "login" ? (
           <LoginForm onLogin={onLogin} notice={notice} />
         ) : mode === "register" ? (
-          <RegisterForm onDone={() => { setNotice("Cuenta creada. Ya podés iniciar sesión."); setMode("login"); }} />
+          <RegisterForm onDone={(role) => {
+            if (role === "admin") {
+              setNotice("");
+              setMode("admin-success");
+            } else {
+              setNotice("Cuenta creada. Ya podés iniciar sesión.");
+              setMode("login");
+            }
+          }} />
         ) : (
           <ProviderLoginForm onLogin={onProviderLogin} onBack={() => setMode("login")} />
         )}

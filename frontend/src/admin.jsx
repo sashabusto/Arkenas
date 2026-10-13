@@ -14,8 +14,8 @@ async function api(path, options = {}) {
 }
 
 function Login({ onDone }) {
-  const [usuario, setUsuario] = useState("admin@arkenas.local");
-  const [password, setPassword] = useState("Admin12345!");
+  const [usuario, setUsuario] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const submit = async (e) => {
     e.preventDefault(); setError("");
