@@ -35,7 +35,7 @@ services:
       - key: AUTO_SEED
         value: "false"
       - key: CREATE_DEMO_ACCOUNTS
-        value: "true"
+        value: "false"
       - key: ADMIN_REGISTRATION_CODE
         sync: false
       - key: EMAIL_PROVIDER
